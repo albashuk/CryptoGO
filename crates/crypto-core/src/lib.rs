@@ -1,6 +1,11 @@
 //! Core cryptographic primitives and structured execution traces for CryptoGO.
 
+pub mod bytes;
+pub mod sha256;
+
 use serde::{Deserialize, Serialize};
+
+pub use bytes::{bytes_to_hex, flip_bit, hex_to_bytes, HexError};
 
 /// Result of a simple repeating-key XOR operation used to verify the core/WASM pipeline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -9,17 +14,6 @@ pub struct XorPreview {
     pub key_hex: String,
     pub output_hex: String,
     pub input_len: usize,
-}
-
-/// Encodes a byte slice as lowercase hexadecimal.
-pub fn bytes_to_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
 }
 
 /// Applies repeating-key XOR to `input` using `key`.
@@ -49,11 +43,6 @@ pub fn xor_preview(input: &[u8], key: &[u8]) -> XorPreview {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn hex_encoding_works() {
-        assert_eq!(bytes_to_hex(&[0x00, 0x0f, 0xa5, 0xff]), "000fa5ff");
-    }
 
     #[test]
     fn xor_is_self_inverse() {
