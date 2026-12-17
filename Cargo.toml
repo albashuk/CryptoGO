@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/crypto-core",
+    "crates/crypto-wasm",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/albashuk/CryptoGO"
+
+[profile.release]
+opt-level = "s"
+lto = true

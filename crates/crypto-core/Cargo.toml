@@ -1,0 +1,10 @@
+[package]
+name = "crypto-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Clean, educational Rust implementations of cryptographic primitives with execution tracing."
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
