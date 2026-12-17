@@ -12,8 +12,14 @@ Protocols are ordered strictly bottom-up by dependency: every composite scheme i
 
 An arrow `A --> B` indicates that `B` embeds `A` as a clickable sub-block supporting live-context drill-down.
 
+**Status legend:** Emerald = Implemented (`stable`) · Amber = In Progress / Beta (`wip` / `beta`) · Slate = Planned (`planned`)
+
 ```mermaid
 flowchart TD
+    classDef stable fill:#064e3b,stroke:#34d399,stroke-width:2px,color:#ecfdf5
+    classDef wip fill:#78350f,stroke:#fbbf24,stroke-width:2px,stroke-dasharray:5 3,color:#fef3c7
+    classDef planned fill:#1e293b,stroke:#475569,stroke-width:1.5px,color:#cbd5e1
+
     subgraph P1["Phase 1: Hashing & MAC"]
         SHA256["1.1 SHA-256 (FIPS 180-4)"]
         HMAC["1.2 HMAC & HKDF"]
@@ -91,6 +97,8 @@ flowchart TD
     MLDSA --> TLS
     HMAC --> TLS
     AEAD --> TLS
+
+    class SHA256,HMAC,SHA3,OTP,AES,MODES,AEAD,DH,RSA,ECC,LAMPORT,WOTS,MERKLE,XMSS,FORS,SLH,LWE,NTT,MLKEM,MLDSA,TLS planned
 ```
 
 ### Phase 1: Hashing & Message Authentication
