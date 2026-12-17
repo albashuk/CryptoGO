@@ -1,0 +1,113 @@
+---
+name: implement-protocol
+description: >-
+  End-to-end workflow for designing, implementing, testing, and integrating a new
+  cryptographic primitive or protocol in CryptoGO across the Rust core, WebAssembly
+  bindings, interactive React visualizer, glossary, and roadmap. Use whenever adding
+  or upgrading a cryptographic protocol module.
+---
+
+# Implement a Cryptographic Protocol in CryptoGO
+
+Follow this workflow whenever adding a new cryptographic primitive or composite protocol to CryptoGO so every module stays mathematically verified, pedagogically clear, and visually consistent.
+
+---
+
+## 1. Dependency & Specification Audit
+
+1. **Check Topological Readiness**:
+   - Inspect [ROADMAP.md](../../../ROADMAP.md) and [registry.ts](../../../web/src/protocols/registry.ts).
+   - Confirm that every upstream dependency listed in `dependencies` is already implemented. Never duplicate an existing sub-primitive inside a composite view — wire clickable sub-blocks to `drillDown(...)` instead.
+2. **Collect Standard & Test Vectors**:
+   - Reference the authoritative specification (NIST FIPS, NIST SP, or IETF RFC).
+   - Prepare canonical test vectors covering standard cases and structural edge cases (e.g., empty input, single-byte input, exact block-boundary spillover, multi-block chaining, invalid tag/signature rejection).
+
+---
+
+## 2. Pedagogical & Visualization Design
+
+Before writing frontend code, define how the protocol breaks down visually:
+
+1. **Top Live Calculator**:
+   - Reactive inputs (supporting both `UTF-8` and raw `Hex` modes whenever binary inputs or parent-protocol drill-downs apply) + curated one-click specification presets + live reactive output panel.
+2. **Stage-by-Stage Visual Pipeline**:
+   - Decompose the algorithm into 2–5 logical visual stages (scrollable top-to-bottom or step-by-step with playback controls for multi-round loops).
+   - Highlight active registers, data paths, and algebraic sub-blocks by semantic color.
+3. **Differential / Avalanche Mode (`Trace A ⊕ Trace B`)**:
+   - Support 1-bit input inversion (or modified parameter comparison) by running the deterministic Rust `trace()` twice and highlighting every changed bit, nibble, word, or tree node downstream.
+4. **Composable Sub-Block Drill-Down** *(for composite protocols)*:
+   - Clicking an embedded sub-primitive block (e.g., `SHA-256` inside `HMAC`, or `WOTS+` inside `SLH-DSA`) calls `drillDown({ protocolId, contextLabel, params })` with the exact live intermediate bytes from that step.
+5. **Progressive Disclosure**:
+   - Wrap operators and domain notation in `<Term id="...">` tooltips (adding any new terms to [terms.ts](../../../web/src/glossary/terms.ts)).
+   - Attach a collapsed `<ExplainPanel>` to each major stage containing concise theory/formulas and the clean Rust snippet from `crates/crypto-core`.
+
+*(When working interactively with a maintainer, align briefly on the stage breakdown before implementing complex custom visualizations.)*
+
+---
+
+## 3. Shared Test Vectors & Pure Rust Core (`crates/crypto-core`)
+
+1. **Create `test-vectors/<id>.json`**:
+   - Store language-agnostic JSON test vectors at the repository root so both Rust (`cargo test`) and future Python reference implementations (`python/`) validate against identical inputs and expected outputs.
+2. **Implement `crates/crypto-core/src/<module>.rs`**:
+   - Keep core mathematical functions pure, self-contained, and documented with specification section numbers so students can read the source directly as executable textbook code.
+   - Provide both a clean direct function (e.g., `pub fn sha256(msg: &[u8]) -> [u8; 32]`) and a deterministic tracer (`pub fn trace(...) -> <Protocol>Trace`).
+   - **WASM Serialization Conventions**:
+     - Avoid `u64` and `i64` fields in structs serialized across `serde-wasm-bindgen` (they map to JS `BigInt`, breaking standard JS `number` math and `JSON.stringify`). Prefer `u32`, `usize`, `Vec<u8>`, or hex `String` fields.
+     - Accept `&[u8]` rather than `&str` for byte-oriented primitives so raw non-UTF-8 bytes from parent protocol drill-downs work seamlessly.
+3. **Verify Rust Unit Tests**:
+   ```bash
+   cargo test --workspace
+   ```
+   Ensure tests verify both the direct implementation and `trace()` output against `test-vectors/<id>.json`.
+
+---
+
+## 4. WebAssembly Bindings (`crates/crypto-wasm` & `web/src/lib/wasm.ts`)
+
+1. Expose a `#[wasm_bindgen]` wrapper in [crates/crypto-wasm/src/lib.rs](../../../crates/crypto-wasm/src/lib.rs) returning `serde_wasm_bindgen::to_value(&trace)`.
+2. Compile the WebAssembly package into `web/src/wasm`:
+   ```bash
+   wasm-pack build crates/crypto-wasm --target web --out-dir ../../web/src/wasm --release
+   ```
+3. Add matching TypeScript interfaces and an `async` wrapper (calling `await ensureWasmReady()`) in [web/src/lib/wasm.ts](../../../web/src/lib/wasm.ts).
+
+---
+
+## 5. Interactive Frontend Implementation (`web/src/protocols/<id>/`)
+
+1. **Directory Structure**:
+   - `web/src/protocols/<id>/<Protocol>View.tsx` — main interactive playground component accepting `{ params, onUpdateParams, onDrillDown? }`.
+   - `web/src/protocols/<id>/snippets.ts` — presets and clean Rust code excerpts displayed inside `<ExplainPanel>`.
+2. **Shared Primitives & Bitwise Safety**:
+   - Use unsigned 32-bit helpers in [bits.ts](../../../web/src/lib/bits.ts) (`>>> 0`, `xorU32`, `popcount32`, `rotr32`) — never rely on raw JS bitwise operators without unsigned coercion.
+   - Reuse [Term.tsx](../../../web/src/components/ui/Term.tsx), [ExplainPanel.tsx](../../../web/src/components/ui/ExplainPanel.tsx), and [Word32View.tsx](../../../web/src/components/ui/Word32View.tsx).
+   - For high-column sparklines or bit bars (e.g., 32 or 64 columns), use `flex` with `flex-1` children rather than non-standard Tailwind `grid-cols-*` classes.
+3. **URL Deep-Link State Sync**:
+   - Sync meaningful view state (input mode, input value, active round/step, flipped bit index) via `onUpdateParams(...)` so `Share State Link` reproduces the exact state and parent drill-downs pre-populate inputs cleanly.
+
+---
+
+## 6. Registry, Roadmap & Atomic Commit Checklist
+
+1. **Register & Route**:
+   - Update `status` in [registry.ts](../../../web/src/protocols/registry.ts):
+     - Use `'wip'` during incomplete multi-session work (visible on `localhost` and `/dev/` staging, hidden on production).
+     - Switch to `'beta'` or `'stable'` once complete and verified.
+   - Mount `<ProtocolView />` in [App.tsx](../../../web/src/App.tsx).
+2. **Sync `ROADMAP.md`**:
+   - Check off `[x]` in the phase table and move the node ID into `class ... stable` (or `wip`) in the Mermaid dependency diagram in [ROADMAP.md](../../../ROADMAP.md).
+3. **Final Build Verification**:
+   ```bash
+   cargo test --workspace
+   wasm-pack build crates/crypto-wasm --target web --out-dir ../../web/src/wasm --release
+   VITE_BASE_PATH=/CryptoGO/ VITE_APP_ENV=production npm --prefix web run build
+   VITE_BASE_PATH=/CryptoGO/dev/ VITE_APP_ENV=staging npm --prefix web run build
+   ```
+4. **Atomic Commits**:
+   - Commit changes in clean, logical units rather than a single monolithic commit:
+     1. Rust core implementation + `test-vectors/<id>.json` + unit tests
+     2. WASM bindings + TypeScript bridge types
+     3. New shared UI primitives or glossary terms (if any)
+     4. Protocol playground UI + registry wiring
+     5. `ROADMAP.md` (and any workflow skill refinements discovered during implementation)

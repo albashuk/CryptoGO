@@ -98,14 +98,15 @@ flowchart TD
     HMAC --> TLS
     AEAD --> TLS
 
-    class SHA256,HMAC,SHA3,OTP,AES,MODES,AEAD,DH,RSA,ECC,LAMPORT,WOTS,MERKLE,XMSS,FORS,SLH,LWE,NTT,MLKEM,MLDSA,TLS planned
+    class SHA256 stable
+    class HMAC,SHA3,OTP,AES,MODES,AEAD,DH,RSA,ECC,LAMPORT,WOTS,MERKLE,XMSS,FORS,SLH,LWE,NTT,MLKEM,MLDSA,TLS planned
 ```
 
 ### Phase 1: Hashing & Message Authentication
 
 | Status | ID | Protocol / Primitive | Dependencies | Visualization Focus |
 | :---: | :--- | :--- | :--- | :--- |
-| `[ ]` | **1.1** | **SHA-256** (FIPS 180-4) | None | Padding, message schedule (`W0..W63`), 64 compression rounds (`Ch`, `Maj`, `Σ0`, `Σ1`), and 1-bit avalanche propagation. |
+| `[x]` | **1.1** | **SHA-256** (FIPS 180-4) | None | Padding, message schedule (`W0..W63`), 64 compression rounds (`Ch`, `Maj`, `Σ0`, `Σ1`), and 1-bit avalanche propagation. |
 | `[ ]` | **1.2** | **HMAC** (RFC 2104) & **HKDF** (RFC 5869) | `1.1` | Length-extension pitfall of naive `H(k \|\| m)`, inner/outer `ipad`/`opad` padding, `SHA-256` drill-down, and key extraction/expansion. |
 | `[ ]` | **1.3** | **SHA-3 / Keccak & SHAKE256** (FIPS 202) | None | Sponge absorb/squeeze phases, 5x5x64 state cube (`θ, ρ, π, χ, ι`), and XOF output generation required by PQC standards. |
 
@@ -158,10 +159,10 @@ flowchart TD
 
 | Status | Area | Milestone | Purpose |
 | :---: | :--- | :--- | :--- |
-| `[ ]` | **Deployment & Environments** | Dual GitHub Pages deployment (`main` -> `/` production, `dev` -> `/dev/` staging preview) + protocol visibility flags (`stable` \| `beta` \| `wip`) | Keep production stable for students while iterating safely on in-progress protocols locally and on `/dev/`. |
-| `[ ]` | **Core Engine** | Rust -> WASM `ProtocolTrace` snapshots + automatic `Trace A ⊕ Trace B` differential highlighter | Fast client-side execution and universal bit-flip / avalanche inspection across all protocols. |
-| `[ ]` | **Navigation** | Live Context Stack (`Parent -> Child -> Back`) with state preservation and smooth transitions | Seamless drill-down from high-level schemes into sub-primitives pre-filled with live intermediate values. |
-| `[ ]` | **Contributor Tooling** | Reusable protocol workflow skill (`.agents/skills/implement-protocol/`) & shared NIST/RFC JSON test-vector suite | Consistent, repeatable workflow for adding new protocols with verified test coverage. |
+| `[x]` | **Deployment & Environments** | Dual GitHub Pages deployment (`main` -> `/` production, `dev` -> `/dev/` staging preview) + protocol visibility flags (`stable` \| `beta` \| `wip`) | Keep production stable for students while iterating safely on in-progress protocols locally and on `/dev/`. |
+| `[x]` | **Core Engine** | Rust -> WASM `ProtocolTrace` snapshots + automatic `Trace A ⊕ Trace B` differential highlighter | Fast client-side execution and universal bit-flip / avalanche inspection across all protocols. |
+| `[~]` | **Navigation** | Live Context Stack (`Parent -> Child -> Back`) with state preservation and smooth transitions | Seamless drill-down from high-level schemes into sub-primitives pre-filled with live intermediate values *(core stack ready; composite drill-down validated next in `1.2 HMAC`)*. |
+| `[x]` | **Contributor Tooling** | Reusable protocol workflow skill (`.agents/skills/implement-protocol/`) & shared NIST/RFC JSON test-vector suite | Consistent, repeatable workflow for adding new protocols with verified test coverage. |
 | `[ ]` | **Python Reference Track** | Readable standalone implementations in `python/` validated against the same JSON test vectors + `[Rust \| Python]` code switcher in UI drawers | Accessible textbook-style code alongside high-performance Rust implementations. |
 | `[ ]` | **Internationalization (i18n)** | Decoupled UI strings and glossary dictionary with an `EN / UA` language switcher | English-first repository with native Ukrainian UI support for lectures. |
 | `[ ]` | **Lecture & Classroom UX** | Shareable URL deep-links (encoding protocol, inputs, step, and flipped bit) + high-contrast light/dark theme toggle | Direct links from lecture slides into specific protocol states and clear legibility on classroom projectors. |
