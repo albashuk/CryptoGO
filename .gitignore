@@ -1,0 +1,26 @@
+# OS
+.DS_Store
+._*
+
+# Editors
+*.swp
+*.swo
+
+# Rust / Cargo
+/target
+**/*.rs.bk
+crates/*/pkg/
+
+# Node / Web
+node_modules/
+web/dist/
+web/.vite/
+web/src/wasm/
+*.local
+.env.local
+.env.*.local
+
+# Python (reference implementations)
+__pycache__/
+*.py[cod]
+.venv/
