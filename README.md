@@ -13,9 +13,32 @@ CryptoGO runs entirely in the browser via **Rust + WebAssembly** and is designed
 
 ## Architecture
 
-- `crates/` — Clean, dependency-light Rust implementations of cryptographic primitives and execution tracers, verified against official NIST/IETF test vectors and compiled to WebAssembly (`wasm32`).
-- `web/` — Interactive TypeScript + React frontend consuming the WASM core, deployed as a static site on GitHub Pages.
+- `crates/crypto-core` — Pure, dependency-light Rust implementations of cryptographic primitives and execution tracers, verified against official NIST/IETF test vectors.
+- `crates/crypto-wasm` — Thin `wasm-bindgen` layer compiling `crypto-core` to WebAssembly (`wasm32-unknown-unknown`).
+- `web/` — Interactive TypeScript + React + Tailwind frontend consuming the WASM module, deployed as a static site on GitHub Pages.
 - `python/` *(planned)* — Textbook Python reference implementations validated against the same shared test vectors.
+
+## Local Development
+
+Prerequisites: [Rust](https://rustup.rs/) (with the `wasm32-unknown-unknown` target), [`wasm-pack`](https://rustwasm.github.io/wasm-pack/), and Node.js 22+.
+
+```bash
+# 1. Run Rust unit tests
+cargo test --workspace
+
+# 2. Build the WebAssembly package into web/src/wasm
+cd web
+npm install
+npm run wasm:build
+
+# 3. Start the local dev server
+npm run dev
+```
+
+## Environments
+
+- **Production** (`main` branch): automatically tested and deployed to the GitHub Pages root (`/`). Protocols marked `wip` are hidden in production builds.
+- **Staging Preview** (`dev` branch): automatically deployed to `/dev/` with work-in-progress protocols enabled for testing prior to merging into `main`.
 
 ## Roadmap
 

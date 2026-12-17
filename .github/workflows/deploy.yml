@@ -1,0 +1,100 @@
+name: Build and Deploy
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+  pull_request:
+    branches:
+      - main
+      - dev
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gh-pages-deploy-${{ github.event_name == 'pull_request' && github.ref || 'publish' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain with wasm32 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Rust unit tests
+        run: cargo test --workspace
+
+      - name: Install wasm-pack
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+
+      - name: Build WebAssembly package
+        run: wasm-pack build crates/crypto-wasm --target web --out-dir ../../web/src/wasm --release
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Build web bundle (Production)
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        working-directory: web
+        env:
+          VITE_BASE_PATH: /CryptoGO/
+          VITE_APP_ENV: production
+        run: npm run build
+
+      - name: Build web bundle (Staging)
+        if: github.ref == 'refs/heads/dev' && github.event_name == 'push'
+        working-directory: web
+        env:
+          VITE_BASE_PATH: /CryptoGO/dev/
+          VITE_APP_ENV: staging
+        run: npm run build
+
+      - name: Build web bundle (PR verification)
+        if: github.event_name == 'pull_request'
+        working-directory: web
+        env:
+          VITE_BASE_PATH: /CryptoGO/
+          VITE_APP_ENV: staging
+        run: npm run build
+
+      - name: Deploy Production to GitHub Pages root
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./web/dist
+          exclude_assets: 'dev'
+          enable_jekyll: false
+          commit_message: 'Deploy production build'
+
+      - name: Deploy Staging to GitHub Pages /dev
+        if: github.ref == 'refs/heads/dev' && github.event_name == 'push'
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./web/dist
+          destination_dir: dev
+          enable_jekyll: false
+          commit_message: 'Deploy staging build'
