@@ -14,3 +14,22 @@ pub fn xor_preview_utf8(message: &str, key: &str) -> Result<JsValue, JsValue> {
     let preview = crypto_core::xor_preview(message.as_bytes(), key.as_bytes());
     serde_wasm_bindgen::to_value(&preview).map_err(|err| JsValue::from_str(&err.to_string()))
 }
+
+/// Decodes a hexadecimal string (ignoring spaces, underscores, and `0x` prefix) into raw bytes.
+#[wasm_bindgen]
+pub fn decode_hex(input: &str) -> Result<Vec<u8>, JsValue> {
+    crypto_core::hex_to_bytes(input).map_err(|err| JsValue::from_str(&err.to_string()))
+}
+
+/// Returns a copy of `bytes` with `bit_index` inverted (MSB-first within each byte).
+#[wasm_bindgen]
+pub fn flip_bit_bytes(bytes: &[u8], bit_index: usize) -> Vec<u8> {
+    crypto_core::flip_bit(bytes, bit_index)
+}
+
+/// Executes NIST FIPS 180-4 SHA-256 and returns the full stage-by-stage execution trace.
+#[wasm_bindgen]
+pub fn sha256_trace(message: &[u8]) -> Result<JsValue, JsValue> {
+    let trace = crypto_core::sha256::trace(message);
+    serde_wasm_bindgen::to_value(&trace).map_err(|err| JsValue::from_str(&err.to_string()))
+}
