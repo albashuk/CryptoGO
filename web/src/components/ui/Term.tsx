@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { GLOSSARY_TERMS } from '../../glossary/terms';
 
 interface TermProps {
@@ -8,19 +8,50 @@ interface TermProps {
 }
 
 /**
- * Inline interactive glossary term with an accessible hover/focus popover.
+ * Inline interactive glossary term with an accessible, viewport-clamped hover/focus popover.
  */
 export function Term({ id, children, className = '' }: TermProps) {
   const entry = GLOSSARY_TERMS[id];
   const [open, setOpen] = useState(false);
+  const [alignH, setAlignH] = useState<'center' | 'left' | 'right'>('center');
+  const [placeBelow, setPlaceBelow] = useState(false);
+  const wrapperRef = useRef<HTMLSpanElement | null>(null);
   const tooltipId = useId();
+
+  useLayoutEffect(() => {
+    if (!open || !wrapperRef.current) return;
+    const rect = wrapperRef.current.getBoundingClientRect();
+    const centerX = rect.left + rect.width / 2;
+    const halfTooltip = 150;
+
+    if (centerX < halfTooltip + 16) {
+      setAlignH('left');
+    } else if (window.innerWidth - centerX < halfTooltip + 16) {
+      setAlignH('right');
+    } else {
+      setAlignH('center');
+    }
+
+    // Flip below trigger if too close to the top sticky header
+    setPlaceBelow(rect.top < 170);
+  }, [open]);
 
   if (!entry) {
     return <span className={className}>{children ?? id}</span>;
   }
 
+  const horizontalClass =
+    alignH === 'left'
+      ? 'left-0'
+      : alignH === 'right'
+        ? 'right-0'
+        : 'left-1/2 -translate-x-1/2';
+
+  const verticalClass = placeBelow ? 'top-full mt-2' : 'bottom-full mb-2';
+
   return (
     <span
+      ref={wrapperRef}
       className="relative inline-block"
       onMouseEnter={() => setOpen(true)}
       onMouseLeave={() => setOpen(false)}
@@ -43,7 +74,7 @@ export function Term({ id, children, className = '' }: TermProps) {
         <span
           id={tooltipId}
           role="tooltip"
-          className="pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 w-72 -translate-x-1/2 rounded-xl border border-slate-700 bg-slate-900/95 p-3 text-left shadow-2xl ring-1 ring-black/40 backdrop-blur"
+          className={`pointer-events-none absolute z-50 w-72 rounded-xl border border-slate-700 bg-slate-900/95 p-3 text-left shadow-2xl ring-1 ring-black/40 backdrop-blur ${horizontalClass} ${verticalClass}`}
         >
           <span className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-white">{entry.title}</span>

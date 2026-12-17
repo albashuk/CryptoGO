@@ -39,7 +39,7 @@ export const PROTOCOLS: ProtocolMeta[] = [
     name: 'SHA-256',
     standard: 'FIPS 180-4',
     phase: 1,
-    status: 'planned',
+    status: 'stable',
     dependencies: [],
     summary: 'Padding, message schedule (W0..W63), 64 compression rounds, and 1-bit avalanche propagation.',
   },
