@@ -9,6 +9,7 @@ on:
     branches:
       - main
       - dev
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -56,7 +57,7 @@ jobs:
         run: npm ci
 
       - name: Build web bundle (Production)
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         working-directory: web
         env:
           VITE_BASE_PATH: /CryptoGO/
@@ -64,7 +65,7 @@ jobs:
         run: npm run build
 
       - name: Build web bundle (Staging)
-        if: github.ref == 'refs/heads/dev' && github.event_name == 'push'
+        if: github.ref == 'refs/heads/dev' && github.event_name != 'pull_request'
         working-directory: web
         env:
           VITE_BASE_PATH: /CryptoGO/dev/
@@ -80,7 +81,7 @@ jobs:
         run: npm run build
 
       - name: Deploy Production to GitHub Pages root
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -90,7 +91,7 @@ jobs:
           commit_message: 'Deploy production build'
 
       - name: Deploy Staging to GitHub Pages /dev
-        if: github.ref == 'refs/heads/dev' && github.event_name == 'push'
+        if: github.ref == 'refs/heads/dev' && github.event_name != 'pull_request'
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
