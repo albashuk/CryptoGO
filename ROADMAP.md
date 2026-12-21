@@ -165,5 +165,22 @@ flowchart TD
 | `[x]` | **Contributor Tooling** | Reusable protocol workflow skill (`.agents/skills/implement-protocol/`) & shared NIST/RFC JSON test-vector suite | Consistent, repeatable workflow for adding new protocols with verified test coverage. |
 | `[ ]` | **Python Reference Track** | Readable standalone implementations in `python/` validated against the same JSON test vectors + `[Rust \| Python]` code switcher in UI drawers | Accessible textbook-style code alongside high-performance Rust implementations. |
 | `[ ]` | **Internationalization (i18n)** | Decoupled UI strings and glossary dictionary with an `EN / UA` language switcher | English-first repository with native Ukrainian UI support for lectures. |
-| `[ ]` | **Lecture & Classroom UX** | Shareable URL deep-links (encoding protocol, inputs, step, and flipped bit) + high-contrast light/dark theme toggle | Direct links from lecture slides into specific protocol states and clear legibility on classroom projectors. |
-| `[ ]` | **Interactive Challenges** | "Break It" mini-scenarios (two-time pad recovery, ECDSA nonce reuse, DH MITM, unauthenticated ciphertext tampering) | Active hands-on learning by exploiting broken configurations. |
+| `[~]` | **Lecture & Classroom UX** | Shareable URL deep-links (`Share State Link`) + high-contrast light/dark theme toggle | Direct links from lecture slides into specific protocol states *(deep-links live; projector theme toggle pending)*. |
+| `[ ]` | **Interactive Lectures Tab** | Dedicated structured lecture modules with inline "Try This State" cards pushing pre-configured protocol states onto the Context Stack + self-check micro-questions | Turns the protocol library into a guided course where students jump directly from a lecture concept into a live experiment and return to the exact paragraph in one click. |
+| `[ ]` | **Threat Models & Attacks Tab** | Dedicated catalog of attacker models with interactive "Play the Attacker" sandboxes and a live `Vulnerable ↔ Defended` countermeasure toggle | Teaches formal threat modeling by letting students actively break naive constructions and immediately verify how standard defenses block the exact same attack. |
+
+---
+
+## Part 3: Planned Threat Models & Attack Labs
+
+Each interactive lab in the **Threat Models & Attacks** tab follows a 3-step loop (**Attacker Capability → Interactive Break → Live Defense Toggle**) and cross-links directly to the relevant protocol playgrounds.
+
+| Status | Threat / Attack | Attacker Model | Vulnerable Target | Interactive Defense |
+| :---: | :--- | :--- | :--- | :--- |
+| `[ ]` | **Length-Extension Attack** | Chosen-Message Forgery | Naive `SHA-256(key \|\| msg)` MAC (`1.1`) | Switch to `HMAC-SHA256` (`1.2`) or Sponge `SHA-3` (`1.3`) |
+| `[ ]` | **Two-Time Pad / Nonce Reuse** | Passive Eavesdropper | Reused keystream in `OTP` / `CTR` (`2.1`, `2.3`) | Fresh per-message random/counter nonce (`2.3`, `2.4`) |
+| `[ ]` | **ECB Pattern Leakage & CTR Bit-Flipping** | Passive + Active Malleability | `AES-ECB` / unauthenticated `AES-CTR` (`2.2`, `2.3`) | Authenticated Encryption: `Encrypt-then-MAC` or `AEAD` (`2.3`, `2.4`) |
+| `[ ]` | **Man-in-the-Middle (MITM)** | Active Network Attacker | Unauthenticated `Diffie-Hellman` (`3.1`) | Authenticated key exchange via signatures / certificates (`3.3`, `6.1`) |
+| `[ ]` | **ECDSA Nonce Reuse Key Recovery** | Passive Signature Observer | Reused signing nonce `k` in `ECDSA` (`3.3`) | Deterministic RFC 6979 nonces / `Ed25519` (`3.3`) |
+| `[ ]` | **Stateful Signature Leaf Reuse** | Fault / VM Snapshot Replay | Signing twice with the same leaf index in `XMSS` (`4.4`) | Stateless `FORS` + `SLH-DSA` (`4.5`, `4.6`) |
+| `[ ]` | **Quantum Threat (Shor & Grover)** | Quantum Adversary | Classical `DH`, `RSA`, `ECDSA` (`3.1`–`3.3`) | Post-quantum `SLH-DSA`, `ML-KEM`, `ML-DSA` & hybrid `TLS 1.3` (`4.6`, `5.3`, `5.4`, `6.1`) |
