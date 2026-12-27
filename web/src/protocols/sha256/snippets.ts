@@ -5,6 +5,16 @@ export interface Sha256Preset {
   value: string;
 }
 
+export const FIPS_180_4_PDF_URL = 'https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.180-4.pdf';
+
+/** First 64 prime numbers used to derive H⁽⁰⁾ (first 8 square roots) and K[0..63] (64 cube roots). */
+export const FIRST_64_PRIMES: readonly number[] = [
+  2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53,
+  59, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103, 107, 109, 113, 127, 131,
+  137, 139, 149, 151, 157, 163, 167, 173, 179, 181, 191, 193, 197, 199, 211, 223,
+  227, 229, 233, 239, 241, 251, 257, 263, 269, 271, 277, 281, 283, 293, 307, 311,
+];
+
 export const SHA256_PRESETS: Sha256Preset[] = [
   {
     label: 'NIST "abc"',
@@ -25,10 +35,17 @@ export const SHA256_PRESETS: Sha256Preset[] = [
     value: 'CryptoGO',
   },
   {
-    label: '56B Boundary (2 Blocks)',
+    label: '56B (2 Blocks)',
     description: '448-bit NIST message forcing padding spillover into Block 2',
     mode: 'utf8',
     value: 'abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq',
+  },
+  {
+    label: '130B (3 Blocks)',
+    description: 'Multi-block message: two full 64-byte raw blocks plus a third padded block',
+    mode: 'utf8',
+    value:
+      'SHA-256 chains 64-byte blocks via Merkle-Damgard: Block 1 output H(1) becomes IV for Block 2, and H(2) becomes IV for Block 3!!!!',
   },
 ];
 
@@ -69,7 +86,13 @@ pub fn expand_message_schedule(block: &[u8; 64]) -> [u32; 64] {
     w
 }`;
 
-export const COMPRESS_RUST_SNIPPET = `pub const fn ch(x: u32, y: u32, z: u32) -> u32 {
+export const COMPRESS_RUST_SNIPPET = `// Initial hash state H⁽⁰⁾ = frac(√2..√19), round constants K = frac(∛2..∛311)
+pub const H0: [u32; 8] = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+];
+
+pub const fn ch(x: u32, y: u32, z: u32) -> u32 {
     (x & y) ^ (!x & z)
 }
 
@@ -106,4 +129,5 @@ export const FEED_FORWARD_RUST_SNIPPET = `// Davies-Meyer feed-forward after rou
 let compressed = [a, b, c, d, e, f, g, h];
 for i in 0..8 {
     state[i] = state[i].wrapping_add(compressed[i]);
-}`;
+}
+// For multi-block messages, \`state\` carries directly into the next 64-byte block.`;

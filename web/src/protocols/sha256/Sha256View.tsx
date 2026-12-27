@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ExplainPanel } from '../../components/ui/ExplainPanel';
+import { ProtocolBlueprint, type BlueprintStep } from '../../components/ui/ProtocolBlueprint';
 import { Term } from '../../components/ui/Term';
 import { Word32View } from '../../components/ui/Word32View';
 import {
@@ -19,9 +20,14 @@ import {
   flipBitInBytes,
   type Sha256Trace,
 } from '../../lib/wasm';
+import { PROTOCOL_BY_ID } from '../registry';
+import { MerkleDamgardChain } from './MerkleDamgardChain';
+import { SubOpInspector, type InspectableSubOp } from './SubOpInspector';
 import {
   COMPRESS_RUST_SNIPPET,
   FEED_FORWARD_RUST_SNIPPET,
+  FIPS_180_4_PDF_URL,
+  FIRST_64_PRIMES,
   PAD_RUST_SNIPPET,
   SCHEDULE_RUST_SNIPPET,
   SHA256_PRESETS,
@@ -39,6 +45,41 @@ const REGISTER_NAMES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'] as const;
 const T1_INPUT_REGS = new Set([4, 5, 6, 7]); // e, f, g, h
 const T2_INPUT_REGS = new Set([0, 1, 2]); // a, b, c
 
+const SHA256_BLUEPRINT_STEPS: BlueprintStep[] = [
+  {
+    id: 'stage-1',
+    badge: 'Stage 1',
+    title: 'Padding & 64B Slicing',
+    io: 'M → N × 512-bit blocks',
+    summary: 'Appends 0x80, zeros, and 64-bit bit-length once at the end, then slices into 64-byte blocks.',
+    accent: 'sky',
+  },
+  {
+    id: 'stage-2',
+    badge: 'Stage 2',
+    title: 'Message Schedule',
+    io: '16 words → 64 words (W₀..W₆₃)',
+    summary: 'Stretches each block’s 16 words into 64 interdependent words via σ₀ and σ₁ rotations.',
+    accent: 'indigo',
+  },
+  {
+    id: 'stage-3',
+    badge: 'Stage 3',
+    title: '64-Round Compression',
+    io: 'IV + W₀..W₆₃ → [a₆₃..h₆₃]',
+    summary: 'Scrambles 8 working registers (a..h) across 64 rounds using Ch, Maj, Σ₀, Σ₁, and primes Kₜ.',
+    accent: 'amber',
+  },
+  {
+    id: 'stage-4',
+    badge: 'Stage 4',
+    title: 'Davies–Meyer Feed-Forward',
+    io: 'H⁽ⁱ⁻¹⁾ ⊞ [a₆₃..h₆₃] → H⁽ⁱ⁾',
+    summary: 'Adds the starting state back in to prevent backward inversion; chains into the next block or digest.',
+    accent: 'emerald',
+  },
+];
+
 function clampInt(raw: string | undefined, fallback: number, min: number, max: number): number {
   if (raw === undefined) return fallback;
   const parsed = Number.parseInt(raw, 10);
@@ -54,6 +95,7 @@ function printableAscii(byte: number): string | null {
 }
 
 export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
+  const protocolMeta = PROTOCOL_BY_ID.get('sha256');
   const initialMode: InputMode = params.mode === 'hex' ? 'hex' : 'utf8';
   const [mode, setMode] = useState<InputMode>(initialMode);
   const [utf8Input, setUtf8Input] = useState<string>(() =>
@@ -83,6 +125,8 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
   const [isPlaying, setIsPlaying] = useState(false);
   const [playSpeedMs, setPlaySpeedMs] = useState<number>(450);
   const [mixerFocus, setMixerFocus] = useState<MixerFocus>('all');
+  const [inspectedSubOp, setInspectedSubOp] = useState<InspectableSubOp | null>(null);
+  const [pulseHandoff, setPulseHandoff] = useState(false);
   const [copiedDigest, setCopiedDigest] = useState(false);
 
   const [inputBytes, setInputBytes] = useState<Uint8Array>(() =>
@@ -224,6 +268,24 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
     setFlipBit(0);
   };
 
+  const followHandoffToBlock = (nextBlockIndex: number) => {
+    setIsPlaying(false);
+    setSelectedBlock(nextBlockIndex);
+    setSelectedRound(0);
+    setPulseHandoff(true);
+    setTimeout(() => setPulseHandoff(false), 1800);
+    document.getElementById('block-chain')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const jumpToScheduleWord = (wordIndex: number) => {
+    setSelectedWord(wordIndex);
+    document.getElementById('stage-2')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const toggleSubOp = (op: InspectableSubOp) => {
+    setInspectedSubOp((prev) => (prev === op ? null : op));
+  };
+
   const blockA = traceA?.blocks[selectedBlock] ?? null;
   const blockB = traceB?.blocks[selectedBlock] ?? null;
   const roundA = blockA?.rounds[selectedRound] ?? null;
@@ -256,7 +318,6 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
     setTimeout(() => setCopiedDigest(false), 1500);
   };
 
-  // Ancestor indices for Stage 2 schedule word highlighting
   const scheduleAncestors = useMemo(() => {
     if (selectedWord < 16) return null;
     return {
@@ -280,25 +341,38 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
   const totalPadded = traceA.padding.total_padded_bytes;
   const flippedByteIndex = flipBit !== null ? Math.floor(flipBit / 8) : null;
   const interactiveByteLimit = Math.min(inputBytes.length, 24);
+  const isFinalBlock = selectedBlock === traceA.blocks.length - 1;
 
   return (
     <div className="space-y-8">
       {/* Top Interactive Calculator & Avalanche Bar */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 shadow-xl">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <span className="rounded bg-indigo-500/20 px-2 py-0.5 font-mono text-xs font-semibold text-indigo-300">
                 1.1
               </span>
               <h2 className="text-xl font-bold tracking-tight text-white">SHA-256</h2>
-              <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-xs text-slate-300">
-                NIST FIPS 180-4
-              </span>
+              {protocolMeta?.references?.map((ref) => (
+                <a
+                  key={ref.url}
+                  href={ref.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className={`rounded-md border px-2 py-0.5 font-mono text-[11px] transition ${
+                    ref.kind === 'spec'
+                      ? 'border-indigo-500/40 bg-indigo-500/10 text-indigo-200 hover:border-indigo-400 hover:text-white'
+                      : 'border-slate-700 bg-slate-800/80 text-slate-300 hover:border-slate-500 hover:text-white'
+                  }`}
+                >
+                  {ref.label} ↗
+                </a>
+              ))}
             </div>
-            <p className="mt-1 text-xs text-slate-400">
-              <Term id="merkle-damgard">Merkle–Damgård</Term> iterated hash with 512-bit message
-              blocks, 64-word schedule expansion, and 64{' '}
+            <p className="mt-1.5 text-xs text-slate-400">
+              <Term id="merkle-damgard">Merkle–Damgård</Term> iterated hash processing 64-byte
+              (512-bit) message blocks through a 64-word schedule and 64{' '}
               <Term id="davies-meyer">Davies–Meyer</Term> compression rounds.
             </p>
           </div>
@@ -351,7 +425,7 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
               <span className="font-mono text-xs text-slate-400">
                 {traceA.padding.message_len} bytes ({traceA.padding.message_bit_len} bits) →{' '}
                 <span className="text-indigo-300">
-                  {traceA.padding.block_count} × 512-bit{' '}
+                  {traceA.padding.block_count} × 64-byte{' '}
                   {traceA.padding.block_count === 1 ? 'block' : 'blocks'}
                 </span>
               </span>
@@ -553,7 +627,6 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
                     })}
                   </div>
 
-                  {/* Avalanche 50% target gauge */}
                   <div className="space-y-1 pt-0.5">
                     <div className="relative h-2 w-full overflow-hidden rounded-full bg-slate-800">
                       <div
@@ -575,33 +648,29 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
               )}
             </div>
 
-            {traceA.blocks.length > 1 && (
-              <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-3 text-xs">
-                <span className="text-slate-400">Inspecting 512-bit block:</span>
-                <div className="flex flex-wrap gap-1.5">
-                  {traceA.blocks.map((blk) => (
-                    <button
-                      key={blk.block_index}
-                      type="button"
-                      onClick={() => setSelectedBlock(blk.block_index)}
-                      className={`rounded-lg border px-2.5 py-1 font-mono transition ${
-                        selectedBlock === blk.block_index
-                          ? 'border-indigo-400 bg-indigo-500/20 text-white'
-                          : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      Block {blk.block_index + 1}/{traceA.blocks.length}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-3 text-[11px] text-slate-400">
+              <span>
+                Initial IV: <code className="font-mono text-slate-300">H⁽⁰⁾ = frac(√2..√19)</code>
+              </span>
+              <span>
+                Currently inspecting:{' '}
+                <strong className="font-mono text-indigo-300">
+                  Block {selectedBlock + 1}/{traceA.blocks.length}
+                </strong>
+              </span>
+            </div>
           </div>
         </div>
       </section>
 
+      {/* High-Level Protocol Blueprint / Jump-to-Stage TOC */}
+      <ProtocolBlueprint steps={SHA256_BLUEPRINT_STEPS} />
+
       {/* STAGE 1: MESSAGE PADDING */}
-      <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-5">
+      <section
+        id="stage-1"
+        className="scroll-mt-28 space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-5"
+      >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-0.5">
             <div className="flex items-center gap-2">
@@ -609,12 +678,14 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
                 Stage 1
               </span>
               <h3 className="text-base font-semibold text-white">
-                Message Padding (Block {selectedBlock + 1} of {traceA.padding.block_count})
+                Message Padding &amp; 64-Byte Block Slicing (Viewing Block {selectedBlock + 1} of{' '}
+                {traceA.padding.block_count})
               </h3>
             </div>
             <p className="text-xs text-slate-400">
-              Formats the input with <Term id="padding-10star">10* padding</Term> and a 64-bit{' '}
-              <Term id="big-endian">big-endian</Term> bit-length into 64-byte (512-bit) chunks.
+              Pads the entire message once using <Term id="padding-10star">10* padding</Term> + a
+              64-bit <Term id="big-endian">big-endian</Term> bit-length, then slices into 64-byte
+              (512-bit) blocks.
             </p>
           </div>
 
@@ -640,90 +711,109 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
 
         {/* 16 words x 4 bytes = 64-byte block map */}
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-8">
-          {Array.from({ length: 16 }, (_, wordIdx) => {
-            return (
-              <div
-                key={wordIdx}
-                className="rounded-xl border border-slate-800/90 bg-slate-950/80 p-2"
-              >
-                <div className="mb-1.5 flex items-center justify-between font-mono text-[10px] text-slate-500">
-                  <span>W{wordIdx}</span>
-                  <span>
-                    B{wordIdx * 4}..{wordIdx * 4 + 3}
-                  </span>
-                </div>
-                <div className="grid grid-cols-4 gap-1">
-                  {Array.from({ length: 4 }, (_, bOffset) => {
-                    const localIdx = wordIdx * 4 + bOffset;
-                    const globalIdx = paddingStartOffset + localIdx;
-                    const byteVal = blockA.block_bytes[localIdx];
-                    const isFlippedByte = flippedByteIndex === globalIdx;
-
-                    let roleClass = 'border-slate-800 bg-slate-900/70 text-slate-500';
-                    let roleLabel = 'Zero padding (0x00)';
-                    if (globalIdx < msgLen) {
-                      roleClass = 'border-sky-500/40 bg-sky-500/15 text-sky-200';
-                      const ch = printableAscii(byteVal);
-                      roleLabel = `Message byte #${globalIdx}${ch ? ` ('${ch}')` : ''}`;
-                    } else if (globalIdx === msgLen) {
-                      roleClass =
-                        'border-emerald-400/60 bg-emerald-500/20 font-semibold text-emerald-200';
-                      roleLabel = 'Appended 1-bit marker (0x80 = 10000000₂)';
-                    } else if (globalIdx >= totalPadded - 8) {
-                      roleClass = 'border-violet-400/50 bg-violet-500/20 text-violet-200';
-                      roleLabel = `64-bit big-endian length (${traceA.padding.message_bit_len} bits)`;
-                    }
-
-                    if (isFlippedByte) {
-                      roleClass =
-                        'border-rose-400 bg-rose-500/35 font-bold text-white shadow-[0_0_8px_rgba(244,63,94,0.65)]';
-                    }
-
-                    const ascii = globalIdx < msgLen ? printableAscii(byteVal) : null;
-
-                    return (
-                      <div
-                        key={bOffset}
-                        title={roleLabel}
-                        className={`flex flex-col items-center rounded border py-1 font-mono text-[11px] ${roleClass}`}
-                      >
-                        <span>{formatByteHex(byteVal)}</span>
-                        <span className="h-3 text-[9px] text-slate-400">
-                          {ascii ?? (globalIdx === msgLen ? '10*' : '')}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
+          {Array.from({ length: 16 }, (_, wordIdx) => (
+            <div
+              key={wordIdx}
+              className="rounded-xl border border-slate-800/90 bg-slate-950/80 p-2"
+            >
+              <div className="mb-1.5 flex items-center justify-between font-mono text-[10px] text-slate-500">
+                <span>W{wordIdx}</span>
+                <span>
+                  B{paddingStartOffset + wordIdx * 4}..{paddingStartOffset + wordIdx * 4 + 3}
+                </span>
               </div>
-            );
-          })}
+              <div className="grid grid-cols-4 gap-1">
+                {Array.from({ length: 4 }, (_, bOffset) => {
+                  const localIdx = wordIdx * 4 + bOffset;
+                  const globalIdx = paddingStartOffset + localIdx;
+                  const byteVal = blockA.block_bytes[localIdx];
+                  const isFlippedByte = flippedByteIndex === globalIdx;
+
+                  let roleClass = 'border-slate-800 bg-slate-900/70 text-slate-500';
+                  let roleLabel = 'Zero padding (0x00)';
+                  if (globalIdx < msgLen) {
+                    roleClass = 'border-sky-500/40 bg-sky-500/15 text-sky-200';
+                    const ch = printableAscii(byteVal);
+                    roleLabel = `Message byte #${globalIdx}${ch ? ` ('${ch}')` : ''}`;
+                  } else if (globalIdx === msgLen) {
+                    roleClass =
+                      'border-emerald-400/60 bg-emerald-500/20 font-semibold text-emerald-200';
+                    roleLabel = 'Appended 1-bit marker (0x80 = 10000000₂)';
+                  } else if (globalIdx >= totalPadded - 8) {
+                    roleClass = 'border-violet-400/50 bg-violet-500/20 text-violet-200';
+                    roleLabel = `64-bit big-endian total length (${traceA.padding.message_bit_len} bits)`;
+                  }
+
+                  if (isFlippedByte) {
+                    roleClass =
+                      'border-rose-400 bg-rose-500/35 font-bold text-white shadow-[0_0_8px_rgba(244,63,94,0.65)]';
+                  }
+
+                  const ascii = globalIdx < msgLen ? printableAscii(byteVal) : null;
+
+                  return (
+                    <div
+                      key={bOffset}
+                      title={roleLabel}
+                      className={`flex flex-col items-center rounded border py-1 font-mono text-[11px] ${roleClass}`}
+                    >
+                      <span>{formatByteHex(byteVal)}</span>
+                      <span className="h-3 text-[9px] text-slate-400">
+                        {ascii ?? (globalIdx === msgLen ? '10*' : '')}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
         </div>
 
         <ExplainPanel
-          title="Why SHA-256 always pads messages (even exact 512-bit inputs)"
+          title="How padding & 64-byte block slicing work (and why 56 bytes is a boundary)"
           specRef="FIPS 180-4 §5.1.1"
+          specUrl={FIPS_180_4_PDF_URL}
           rustCode={PAD_RUST_SNIPPET}
           rustSourcePath="crates/crypto-core/src/sha256.rs"
         >
           <p>
-            SHA-256 appends a single <code className="font-mono text-emerald-300">1</code> bit
-            (byte <code className="font-mono text-emerald-300">0x80</code>), enough{' '}
-            <code className="font-mono text-slate-300">0x00</code> bytes to reach byte offset 56
-            modulo 64, and finally the original message length in bits as a 64-bit{' '}
-            <Term id="big-endian">big-endian</Term> integer.
+            SHA-256 processes data strictly in <strong>64-byte (512-bit) blocks</strong>. Before
+            slicing into blocks, the entire message is padded <em>once at the very end</em>:
+            first append a single <code className="font-mono text-emerald-300">1</code> bit (byte{' '}
+            <code className="font-mono text-emerald-300">0x80</code>), then enough{' '}
+            <code className="font-mono text-slate-300">0x00</code> bytes so the length reaches{' '}
+            <code className="font-mono">56 mod 64</code>, and finally the 8-byte{' '}
+            <Term id="big-endian">big-endian</Term> bit-length of the original unpadded message.
           </p>
           <p>
-            If a message already ends past byte 55 (e.g., 56 to 64 bytes), there is not enough room
-            left for both <code className="font-mono text-emerald-300">0x80</code> and the 8-byte
-            length field, so padding spills into an extra 512-bit block. This guarantees padding is
-            injective: two different messages can never pad to the same byte sequence.
+            Because padding happens only at the end, earlier blocks of a long message contain a full{' '}
+            <strong>64 bytes of raw message data</strong> (zero padding). The 56-byte threshold
+            applies only to the final block: if 56 to 64 bytes remain, adding{' '}
+            <code className="font-mono">0x80</code> (1B) + length (8B) exceeds 64 bytes and spills
+            into one extra final block. Always adding padding guarantees two distinct messages can
+            never pad to the same byte string.
           </p>
         </ExplainPanel>
       </section>
 
+      {/* INTERACTIVE MERKLE-DAMGARD BLOCK CHAIN */}
+      <MerkleDamgardChain
+        blocksA={traceA.blocks}
+        blocksB={traceB?.blocks ?? null}
+        selectedBlock={selectedBlock}
+        onSelectBlock={(idx) => {
+          setIsPlaying(false);
+          setSelectedBlock(idx);
+        }}
+        flippedByteIndex={flippedByteIndex}
+        pulseHandoff={pulseHandoff}
+      />
+
       {/* STAGE 2: MESSAGE SCHEDULE EXPANSION */}
-      <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-5">
+      <section
+        id="stage-2"
+        className="scroll-mt-28 space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-5"
+      >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-0.5">
             <div className="flex items-center gap-2">
@@ -731,13 +821,15 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
                 Stage 2
               </span>
               <h3 className="text-base font-semibold text-white">
-                Message Schedule Expansion (16 → 64 Words W₀..W₆₃)
+                Message Schedule Expansion — Block {selectedBlock + 1} (16 → 64 Words W₀..W₆₃)
               </h3>
             </div>
             <p className="text-xs text-slate-400">
               Click any schedule word <code className="font-mono text-slate-200">Wₜ</code> below to
               trace its 4 recurrence inputs and <Term id="small-sigma0">σ₀</Term> /{' '}
-              <Term id="small-sigma1">σ₁</Term> bit rotations.
+              <Term id="small-sigma1">σ₁</Term> rotations. Word{' '}
+              <code className="font-mono text-amber-300">W{selectedRound}</code> is currently active
+              in Stage 3 (Round {selectedRound}).
             </p>
           </div>
 
@@ -765,6 +857,7 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
             const diffBits = altWord !== undefined ? popcount32(xorU32(item.word, altWord)) : 0;
 
             const isSelected = t === selectedWord;
+            const isActiveInRound = t === selectedRound;
             let highlightClass =
               t < 16
                 ? 'border-slate-800 bg-slate-950/90 text-sky-200 hover:border-slate-600'
@@ -776,10 +869,12 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
                 'border-white bg-indigo-500/25 text-white ring-2 ring-white/70 shadow-md';
             } else if (scheduleAncestors) {
               if (t === scheduleAncestors.t16) {
-                highlightClass = 'border-teal-400/80 bg-teal-500/20 text-teal-100 ring-1 ring-teal-400/60';
+                highlightClass =
+                  'border-teal-400/80 bg-teal-500/20 text-teal-100 ring-1 ring-teal-400/60';
                 roleTag = 't−16';
               } else if (t === scheduleAncestors.t15) {
-                highlightClass = 'border-sky-400/80 bg-sky-500/20 text-sky-100 ring-1 ring-sky-400/60';
+                highlightClass =
+                  'border-sky-400/80 bg-sky-500/20 text-sky-100 ring-1 ring-sky-400/60';
                 roleTag = 't−15';
               } else if (t === scheduleAncestors.t7) {
                 highlightClass =
@@ -799,13 +894,17 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
                 onClick={() => setSelectedWord(t)}
                 className={`flex flex-col rounded-lg border px-2 py-1.5 text-left font-mono transition ${highlightClass}`}
               >
-                <div className="flex w-full items-center justify-between text-[10px]">
+                <div className="flex w-full items-center justify-between gap-1 text-[10px]">
                   <span className="text-slate-400">W{t}</span>
                   {roleTag ? (
                     <span className="font-semibold">{roleTag}</span>
                   ) : diffBits > 0 ? (
                     <span className="rounded bg-rose-500/30 px-1 text-[9px] font-bold text-rose-200">
                       Δ{diffBits}
+                    </span>
+                  ) : isActiveInRound ? (
+                    <span className="rounded bg-amber-500/25 px-1 text-[9px] font-semibold text-amber-200">
+                      R{t}
                     </span>
                   ) : (
                     t < 16 && <span className="text-[9px] text-sky-400/70">msg</span>
@@ -823,13 +922,13 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="space-y-1 text-xs">
                 <div className="font-mono font-semibold text-sky-300">
-                  Direct Message Word W{selectedWord} (Bytes {selectedWord * 4}..
+                  Direct Message Word W{selectedWord} (Block bytes {selectedWord * 4}..
                   {selectedWord * 4 + 3})
                 </div>
                 <p className="text-slate-400">
                   The first 16 words (<code className="font-mono">W₀..W₁₅</code>) come directly from
-                  slicing the 512-bit padded block into 4-byte{' '}
-                  <Term id="big-endian">big-endian</Term> words. Click any{' '}
+                  slicing the 64-byte block into 4-byte <Term id="big-endian">big-endian</Term>{' '}
+                  words. Click any{' '}
                   <button
                     type="button"
                     onClick={() => setSelectedWord(16)}
@@ -854,13 +953,17 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="font-mono text-slate-200">
                   W<sub>{selectedWord}</sub> ={' '}
-                  <span className="text-teal-300">W<sub>{selectedWord - 16}</sub></span>{' '}
+                  <span className="text-teal-300">
+                    W<sub>{selectedWord - 16}</sub>
+                  </span>{' '}
                   <Term id="add32">⊞</Term>{' '}
                   <span className="text-sky-300">
                     <Term id="small-sigma0">σ₀</Term>(W<sub>{selectedWord - 15}</sub>)
                   </span>{' '}
                   <Term id="add32">⊞</Term>{' '}
-                  <span className="text-indigo-300">W<sub>{selectedWord - 7}</sub></span>{' '}
+                  <span className="text-indigo-300">
+                    W<sub>{selectedWord - 7}</sub>
+                  </span>{' '}
                   <Term id="add32">⊞</Term>{' '}
                   <span className="text-amber-300">
                     <Term id="small-sigma1">σ₁</Term>(W<sub>{selectedWord - 2}</sub>)
@@ -956,29 +1059,36 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
         </div>
 
         <ExplainPanel
-          title="How the 64-word Message Schedule amplifies tiny changes"
+          title="How the 64-word Message Schedule turns 16 block words into 64 round inputs"
           specRef="FIPS 180-4 §6.2.2 (Step 1)"
+          specUrl={FIPS_180_4_PDF_URL}
           rustCode={SCHEDULE_RUST_SNIPPET}
           rustSourcePath="crates/crypto-core/src/sha256.rs"
         >
           <p>
-            If a compression function merely reused the 16 raw message words four times, an attacker
-            could craft local bit cancellations across rounds. Instead, SHA-256 stretches 16 words
-            into 64 interdependent words so every late round receives a heavily mixed combination of
-            earlier words.
+            Stage 3 runs 64 compression rounds and consumes one 32-bit word{' '}
+            <code className="font-mono">Wₜ</code> per round. Rather than reusing the 16 raw block
+            words four times (which would invite local differential cancellations), SHA-256 derives{' '}
+            <code className="font-mono">W₁₆..W₆₃</code> recursively from four earlier words using{' '}
+            <Term id="small-sigma0">σ₀</Term>, <Term id="small-sigma1">σ₁</Term>, and{' '}
+            <Term id="add32">addition mod 2³²</Term>.
           </p>
           <p>
-            Turn on <strong>Avalanche Diff</strong> above and watch <code className="font-mono">W₀..W₆₃</code>:
-            flipping 1 bit in <code className="font-mono">W₀</code> stays isolated through{' '}
+            Try enabling <strong>Avalanche Diff</strong> above and inspecting{' '}
+            <code className="font-mono">W₀..W₆₃</code>: flipping 1 bit in{' '}
+            <code className="font-mono">W₀</code> stays isolated through{' '}
             <code className="font-mono">W₁₅</code>, enters <code className="font-mono">W₁₆</code>,
-            and rapidly infects nearly every word from <code className="font-mono">W₁₇</code>{' '}
-            through <code className="font-mono">W₆₃</code>.
+            and rapidly infects nearly every subsequent word through{' '}
+            <code className="font-mono">W₆₃</code>.
           </p>
         </ExplainPanel>
       </section>
 
       {/* STAGE 3: 64-ROUND COMPRESSION FUNCTION */}
-      <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-5">
+      <section
+        id="stage-3"
+        className="scroll-mt-28 space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-5"
+      >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-0.5">
             <div className="flex items-center gap-2">
@@ -986,13 +1096,16 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
                 Stage 3
               </span>
               <h3 className="text-base font-semibold text-white">
-                64-Round Compression Function (Round {selectedRound} of 63)
+                64-Round Compression Function — Block {selectedBlock + 1} (Round {selectedRound} of
+                63)
               </h3>
             </div>
             <p className="text-xs text-slate-400">
-              Step or animate through rounds <code className="font-mono">0..63</code>. Hover or
-              filter <code className="font-mono text-amber-300">T₁</code> and{' '}
-              <code className="font-mono text-sky-300">T₂</code> to highlight active registers.
+              Step or animate through rounds <code className="font-mono">0..63</code>. Click{' '}
+              <code className="font-mono text-amber-200">Σ₁</code>,{' '}
+              <code className="font-mono text-amber-200">Ch</code>,{' '}
+              <code className="font-mono text-sky-200">Σ₀</code>, or{' '}
+              <code className="font-mono text-sky-200">Maj</code> to open its bit-level breakdown.
             </p>
           </div>
 
@@ -1066,6 +1179,34 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
             </select>
           </div>
         </div>
+
+        {/* Multi-block incoming state banner */}
+        {selectedBlock > 0 && selectedRound === 0 && (
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-2 text-xs transition ${
+              pulseHandoff
+                ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100'
+                : 'border-indigo-500/35 bg-indigo-950/25 text-indigo-200'
+            }`}
+          >
+            <span>
+              Round 0 starts with <code className="font-mono">[a..h] = H⁽{selectedBlock}⁾</code>{' '}
+              carried over from Block {selectedBlock} Stage 4.
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedBlock(selectedBlock - 1);
+                document
+                  .getElementById('stage-4')
+                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }}
+              className="rounded border border-indigo-400/50 bg-indigo-500/20 px-2.5 py-0.5 font-mono text-[11px] hover:bg-indigo-500/35"
+            >
+              ← Inspect Block {selectedBlock} Stage 4
+            </button>
+          </div>
+        )}
 
         {/* Round Scrubber + Avalanche Sparkline */}
         <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3">
@@ -1159,13 +1300,11 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
           {/* Column 1: Input Registers a..h */}
           <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/75 p-3.5 lg:col-span-3">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-slate-200">
-                Round {selectedRound} Input
-              </span>
+              <span className="font-semibold text-slate-200">Round {selectedRound} Input</span>
               <span className="font-mono text-[11px] text-slate-500">
                 {selectedRound === 0
                   ? selectedBlock === 0
-                    ? 'H⁽⁰⁾ (IV)'
+                    ? 'H⁽⁰⁾ (√2..√19)'
                     : `H⁽${selectedBlock}⁾`
                   : `from R${selectedRound - 1}`}
               </span>
@@ -1185,7 +1324,7 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
                   accent = inT2 ? 'sky' : 'slate';
                   dim = !inT2;
                 } else if (mixerFocus === 'shift') {
-                  dim = idx === 3 || idx === 7; // d joins T1 -> e, h consumed in T1
+                  dim = idx === 3 || idx === 7;
                 } else {
                   accent = inT2 ? 'sky' : inT1 ? 'amber' : 'slate';
                 }
@@ -1194,6 +1333,11 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
                   <div key={regName} className={dim ? 'opacity-35 transition' : 'transition'}>
                     <Word32View
                       label={regName}
+                      sublabel={
+                        selectedRound === 0 && selectedBlock === 0
+                          ? `√${FIRST_64_PRIMES[idx]}`
+                          : undefined
+                      }
                       value={roundA.input_state[idx]}
                       altValue={roundB?.input_state[idx]}
                       accent={accent}
@@ -1237,35 +1381,70 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
                   accent="amber"
                   compact
                 />
-                <Word32View
-                  label="Σ₁(e)"
-                  value={roundA.sigma1_e}
-                  altValue={roundB?.sigma1_e}
-                  accent="amber"
-                  compact
-                />
-                <Word32View
-                  label="Ch(e,f,g)"
-                  value={roundA.ch_efg}
-                  altValue={roundB?.ch_efg}
-                  accent="amber"
-                  compact
-                />
+                <div className="space-y-1">
+                  <Word32View
+                    label="Σ₁(e)"
+                    value={roundA.sigma1_e}
+                    altValue={roundB?.sigma1_e}
+                    accent="amber"
+                    compact
+                  />
+                  <button
+                    type="button"
+                    onClick={() => toggleSubOp('sigma1')}
+                    className={`w-full rounded border px-2 py-0.5 font-mono text-[10px] transition ${
+                      inspectedSubOp === 'sigma1'
+                        ? 'border-indigo-400 bg-indigo-500/25 text-white'
+                        : 'border-slate-800 bg-slate-900/80 text-amber-300/90 hover:border-amber-400/50'
+                    }`}
+                  >
+                    {inspectedSubOp === 'sigma1' ? 'Hide Σ₁ bit breakdown' : 'Inspect Σ₁(e) bits ▾'}
+                  </button>
+                </div>
+                <div className="space-y-1">
+                  <Word32View
+                    label="Ch(e,f,g)"
+                    value={roundA.ch_efg}
+                    altValue={roundB?.ch_efg}
+                    accent="amber"
+                    compact
+                  />
+                  <button
+                    type="button"
+                    onClick={() => toggleSubOp('ch')}
+                    className={`w-full rounded border px-2 py-0.5 font-mono text-[10px] transition ${
+                      inspectedSubOp === 'ch'
+                        ? 'border-indigo-400 bg-indigo-500/25 text-white'
+                        : 'border-slate-800 bg-slate-900/80 text-amber-300/90 hover:border-amber-400/50'
+                    }`}
+                  >
+                    {inspectedSubOp === 'ch' ? 'Hide Ch bit breakdown' : 'Inspect Ch(e,f,g) bits ▾'}
+                  </button>
+                </div>
                 <Word32View
                   label={`K${selectedRound}`}
-                  sublabel="const"
+                  sublabel={`∛${FIRST_64_PRIMES[selectedRound]}`}
                   value={roundA.k}
                   accent="slate"
                   compact
                 />
-                <Word32View
-                  label={`W${selectedRound}`}
-                  sublabel="schedule"
-                  value={roundA.w}
-                  altValue={roundB?.w}
-                  accent="indigo"
-                  compact
-                />
+                <div className="space-y-1">
+                  <Word32View
+                    label={`W${selectedRound}`}
+                    sublabel="schedule"
+                    value={roundA.w}
+                    altValue={roundB?.w}
+                    accent="indigo"
+                    compact
+                  />
+                  <button
+                    type="button"
+                    onClick={() => jumpToScheduleWord(selectedRound)}
+                    className="w-full rounded border border-slate-800 bg-slate-900/80 px-2 py-0.5 font-mono text-[10px] text-indigo-300 transition hover:border-indigo-400/50 hover:text-white"
+                  >
+                    Trace W{selectedRound} in Stage 2 ↑
+                  </button>
+                </div>
                 <Word32View
                   label="T₁"
                   sublabel="sum mod 2³²"
@@ -1296,20 +1475,46 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
               </div>
 
               <div className="grid gap-2 sm:grid-cols-3">
-                <Word32View
-                  label="Σ₀(a)"
-                  value={roundA.sigma0_a}
-                  altValue={roundB?.sigma0_a}
-                  accent="sky"
-                  compact
-                />
-                <Word32View
-                  label="Maj(a,b,c)"
-                  value={roundA.maj_abc}
-                  altValue={roundB?.maj_abc}
-                  accent="sky"
-                  compact
-                />
+                <div className="space-y-1">
+                  <Word32View
+                    label="Σ₀(a)"
+                    value={roundA.sigma0_a}
+                    altValue={roundB?.sigma0_a}
+                    accent="sky"
+                    compact
+                  />
+                  <button
+                    type="button"
+                    onClick={() => toggleSubOp('sigma0')}
+                    className={`w-full rounded border px-2 py-0.5 font-mono text-[10px] transition ${
+                      inspectedSubOp === 'sigma0'
+                        ? 'border-indigo-400 bg-indigo-500/25 text-white'
+                        : 'border-slate-800 bg-slate-900/80 text-sky-300/90 hover:border-sky-400/50'
+                    }`}
+                  >
+                    {inspectedSubOp === 'sigma0' ? 'Hide Σ₀ bits' : 'Inspect Σ₀ bits ▾'}
+                  </button>
+                </div>
+                <div className="space-y-1">
+                  <Word32View
+                    label="Maj(a,b,c)"
+                    value={roundA.maj_abc}
+                    altValue={roundB?.maj_abc}
+                    accent="sky"
+                    compact
+                  />
+                  <button
+                    type="button"
+                    onClick={() => toggleSubOp('maj')}
+                    className={`w-full rounded border px-2 py-0.5 font-mono text-[10px] transition ${
+                      inspectedSubOp === 'maj'
+                        ? 'border-indigo-400 bg-indigo-500/25 text-white'
+                        : 'border-slate-800 bg-slate-900/80 text-sky-300/90 hover:border-sky-400/50'
+                    }`}
+                  >
+                    {inspectedSubOp === 'maj' ? 'Hide Maj bits' : 'Inspect Maj bits ▾'}
+                  </button>
+                </div>
                 <Word32View
                   label="T₂"
                   sublabel="sum mod 2³²"
@@ -1330,9 +1535,7 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
                 <span>
                   <strong className="text-amber-300">e'</strong> = d ⊞ T₁
                 </span>
-                <span className="text-slate-400">
-                  b'=a · c'=b · d'=c · f'=e · g'=f · h'=g
-                </span>
+                <span className="text-slate-400">b'=a · c'=b · d'=c · f'=e · g'=f · h'=g</span>
               </div>
             </div>
           </div>
@@ -1340,9 +1543,7 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
           {/* Column 3: Output Registers a'..h' */}
           <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/75 p-3.5 lg:col-span-3">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-slate-200">
-                Round {selectedRound} Output
-              </span>
+              <span className="font-semibold text-slate-200">Round {selectedRound} Output</span>
               <span className="font-mono text-[11px] text-slate-500">a'..h'</span>
             </div>
 
@@ -1387,43 +1588,75 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
           </div>
         </div>
 
+        {/* Bit-level Sub-Operation Glass-Box Inspector */}
+        {inspectedSubOp && (
+          <SubOpInspector
+            op={inspectedSubOp}
+            round={roundA}
+            onClose={() => setInspectedSubOp(null)}
+          />
+        )}
+
         <ExplainPanel
-          title="How one SHA-256 compression round achieves non-linearity and diffusion"
-          specRef="FIPS 180-4 §6.2.2 (Step 3)"
+          title="Where initial a..h & K[0..63] come from, and how 64 rounds scramble state"
+          specRef="FIPS 180-4 §5.3.3 & §6.2.2"
+          specUrl={FIPS_180_4_PDF_URL}
           rustCode={COMPRESS_RUST_SNIPPET}
           rustSourcePath="crates/crypto-core/src/sha256.rs"
         >
           <p>
-            Notice that 6 of the 8 registers simply shift down one slot per round (like a pipeline
-            delay line), while two positions receive fresh non-linear injections:{' '}
-            <code className="font-mono text-amber-300">e' = d ⊞ T₁</code> and{' '}
-            <code className="font-mono text-emerald-300">a' = T₁ ⊞ T₂</code>.
+            <strong>Where do initial registers <code className="font-mono">a..h</code> come from?</strong>{' '}
+            For <strong>Block 1</strong>, <code className="font-mono">[a..h]</code> are loaded from
+            the fixed 256-bit Initial Hash Value <Term id="iv-h0">H⁽⁰⁾</Term> (
+            <code className="font-mono">IV[0..7]</code>), defined as the first 32 bits of the
+            fractional parts of the square roots of the first 8 primes (
+            <code className="font-mono">√2, √3, √5, √7, √11, √13, √17, √19</code>). For every
+            subsequent <strong>Block i &gt; 1</strong>, <code className="font-mono">[a..h]</code>{' '}
+            start from the previous block’s Stage 4 output state{' '}
+            <code className="font-mono">H⁽ⁱ⁻¹⁾</code>.
           </p>
           <p>
-            Combining three incompatible algebraic structures — bitwise <Term id="xor">XOR</Term>{' '}
-            rotations (<Term id="big-sigma0">Σ₀</Term>, <Term id="big-sigma1">Σ₁</Term>), bitwise
-            AND/NOT multiplexers (<Term id="ch">Ch</Term>, <Term id="maj">Maj</Term>), and{' '}
-            <Term id="add32">modular addition mod 2³²</Term> — prevents an attacker from expressing
-            SHA-256 as a clean solvable system of linear equations over either GF(2) or integers.
+            <strong>Where do round constants <code className="font-mono">K₀..K₆₃</code> come from?</strong>{' '}
+            They are the first 32 bits of the fractional parts of the cube roots of the first 64
+            primes (<code className="font-mono">∛2 .. ∛311</code>). Using simple irrational roots
+            ("nothing-up-my-sleeve" numbers) gives designers no hidden degrees of freedom to plant
+            a backdoor while making every round asymmetric.
+          </p>
+          <p>
+            <strong>Why 64 rounds?</strong> In each round, 6 registers simply shift down one slot
+            while <code className="font-mono text-amber-300">e' = d ⊞ T₁</code> and{' '}
+            <code className="font-mono text-emerald-300">a' = T₁ ⊞ T₂</code> inject non-linear
+            combinations of <Term id="xor">XOR</Term> rotations (<Term id="big-sigma0">Σ₀</Term>,{' '}
+            <Term id="big-sigma1">Σ₁</Term>), bitwise multiplexers (<Term id="ch">Ch</Term>,{' '}
+            <Term id="maj">Maj</Term>), and <Term id="add32">modular addition mod 2³²</Term>. Mixing
+            these incompatible algebraic operations prevents solving the rounds as a linear system.
           </p>
         </ExplainPanel>
       </section>
 
       {/* STAGE 4: DAVIES-MEYER FEED-FORWARD */}
-      <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-5">
+      <section
+        id="stage-4"
+        className="scroll-mt-28 space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-5"
+      >
         <div className="space-y-0.5">
           <div className="flex items-center gap-2">
             <span className="rounded bg-emerald-500/20 px-2 py-0.5 font-mono text-xs font-semibold text-emerald-300">
               Stage 4
             </span>
             <h3 className="text-base font-semibold text-white">
-              Davies–Meyer Feed-Forward (Block {selectedBlock + 1} Output State)
+              Davies–Meyer Feed-Forward — Block {selectedBlock + 1} Output State H⁽
+              {selectedBlock + 1}⁾
             </h3>
           </div>
           <p className="text-xs text-slate-400">
-            Adds the block’s starting state <Term id="iv-h0">H⁽{selectedBlock}⁾</Term> modulo 2³²
-            to the Round 63 output registers <code className="font-mono">[a..h]</code> to produce{' '}
-            <code className="font-mono text-emerald-300">H⁽{selectedBlock + 1}⁾</code>.
+            Adds Block {selectedBlock + 1}’s starting state{' '}
+            <code className="font-mono text-slate-200">
+              {selectedBlock === 0
+                ? 'H⁽⁰⁾ (IV = √2..√19)'
+                : `H⁽${selectedBlock}⁾ (from Block ${selectedBlock})`}
+            </code>{' '}
+            modulo 2³² to the Round 63 output <code className="font-mono">[a₆₃..h₆₃]</code>.
           </p>
         </div>
 
@@ -1442,7 +1675,8 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
                 </span>
               </div>
               <Word32View
-                label={`IV[${i}]`}
+                label={selectedBlock === 0 ? `IV[${i}]` : `H⁽${selectedBlock}⁾[${i}]`}
+                sublabel={selectedBlock === 0 ? `√${FIRST_64_PRIMES[i]}` : `from B${selectedBlock}`}
                 value={blockA.initial_state[i]}
                 altValue={blockB?.initial_state[i]}
                 accent="slate"
@@ -1458,7 +1692,7 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
                 showBits={false}
               />
               <Word32View
-                label={`H[${i}]`}
+                label={`H⁽${selectedBlock + 1}⁾[${i}]`}
                 value={blockA.output_state[i]}
                 altValue={blockB?.output_state[i]}
                 accent="emerald"
@@ -1468,27 +1702,93 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
           ))}
         </div>
 
+        {/* Multi-Block Handoff Bridge OR Final Digest Concatenation */}
+        {!isFinalBlock ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-500/40 bg-emerald-950/25 px-4 py-3 text-xs">
+            <div className="space-y-0.5">
+              <div className="font-semibold text-emerald-200">
+                State Handoff: H⁽{selectedBlock + 1}⁾ flows directly into Block {selectedBlock + 2}
+              </div>
+              <p className="text-slate-300">
+                These 8 output words become <code className="font-mono">IV[0..7]</code> (and Round 0
+                starting registers <code className="font-mono">a..h</code>) for Block{' '}
+                {selectedBlock + 2}.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => followHandoffToBlock(selectedBlock + 1)}
+              className="rounded-lg border border-emerald-400/60 bg-emerald-500/20 px-3.5 py-2 font-mono font-semibold text-emerald-100 transition hover:bg-emerald-500/35"
+            >
+              Follow H⁽{selectedBlock + 1}⁾ into Block {selectedBlock + 2} →
+            </button>
+          </div>
+        ) : (
+          <div className="rounded-xl border border-emerald-500/35 bg-emerald-950/20 px-4 py-3 text-xs">
+            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-emerald-200">
+                Final Step: Concatenate H⁽{selectedBlock + 1}⁾[0..7] → 256-Bit SHA-256 Digest
+              </span>
+              <span className="font-mono text-[11px] text-slate-400">
+                8 × 32 bits = 256 bits (64 hex chars)
+              </span>
+            </div>
+            <div className="font-mono text-xs break-all text-emerald-300">
+              {traceA.digest_words.map((w, i) => (
+                <span key={i}>
+                  {i > 0 && <span className="mx-1 text-slate-600">‖</span>}
+                  {formatHex32(w)}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
         <ExplainPanel
-          title="Why feed-forward addition is essential for one-wayness"
+          title="Why Davies–Meyer feed-forward is essential (the Meet-in-the-Middle attack)"
           specRef="FIPS 180-4 §6.2.2 (Step 4)"
+          specUrl={FIPS_180_4_PDF_URL}
           rustCode={FEED_FORWARD_RUST_SNIPPET}
           rustSourcePath="crates/crypto-core/src/sha256.rs"
         >
           <p>
-            Every single SHA-256 round is actually <strong>invertible</strong> if you know the
-            message schedule <code className="font-mono">W₀..W₆₃</code>: from{' '}
-            <code className="font-mono">[a', b', c', d', e', f', g', h']</code> you instantly know{' '}
-            <code className="font-mono">a..c</code> and <code className="font-mono">e..g</code>,
-            which lets you recompute <code className="font-mono">T₂</code>, recover{' '}
-            <code className="font-mono">T₁ = a' − T₂</code>, recover{' '}
-            <code className="font-mono">d = e' − T₁</code>, and recover{' '}
-            <code className="font-mono">h</code>!
+            <strong>What is <code className="font-mono">IV[0..7]</code> here?</strong> For Block 1
+            it is the fixed constant <Term id="iv-h0">H⁽⁰⁾</Term> (<code className="font-mono">√2..√19</code>
+            ); for Block <code className="font-mono">i &gt; 1</code> it is the output state{' '}
+            <code className="font-mono">H⁽ⁱ⁻¹⁾</code> produced by Block{' '}
+            <code className="font-mono">i − 1</code>.
           </p>
           <p>
-            The <Term id="davies-meyer">Davies–Meyer</Term> feed-forward step{' '}
-            <code className="font-mono text-emerald-300">H⁽ⁱ⁾ = H⁽ⁱ⁻¹⁾ ⊞ [a..h]</code> destroys
-            that invertibility by coupling the input state and output state together across all 64
-            rounds.
+            <strong>Why not just output Round 63’s <code className="font-mono">[a₆₃..h₆₃]</code>?</strong>{' '}
+            Every single SHA-256 round is <em>invertible</em> once you know the message block{' '}
+            <code className="font-mono">M</code> (and therefore <code className="font-mono">W₀..W₆₃</code>
+            ): from <code className="font-mono">[a'..h']</code> you know{' '}
+            <code className="font-mono">a..c</code> and <code className="font-mono">e..g</code>,
+            recompute <code className="font-mono">T₂</code>, recover{' '}
+            <code className="font-mono">T₁ = a' − T₂</code>, then recover{' '}
+            <code className="font-mono">d = e' − T₁</code> and <code className="font-mono">h</code>.
+          </p>
+          <p>
+            <strong>Why is that catastrophic in a preimage attack?</strong> Suppose an attacker is
+            given a target hash <code className="font-mono">Y</code> and wants to find <em>any</em>{' '}
+            2-block message <code className="font-mono">(M₁, M₂)</code> hashing to{' '}
+            <code className="font-mono">Y</code>. The attacker <strong>chooses M₂ freely</strong>{' '}
+            (so they <em>know</em> <code className="font-mono">W₀..W₆₃</code> for{' '}
+            <code className="font-mono">M₂</code>!). Without Stage 4, they could run forward from{' '}
+            <code className="font-mono">H⁽⁰⁾</code> for 2¹²⁸ random{' '}
+            <code className="font-mono">M₁</code> blocks and simultaneously run{' '}
+            <strong>backward</strong> from <code className="font-mono">Y</code> for 2¹²⁸ random{' '}
+            <code className="font-mono">M₂</code> blocks, finding a Meet-in-the-Middle match in
+            only <strong>2¹²⁸ work</strong> instead of 2²⁵⁶!
+          </p>
+          <p>
+            Adding <code className="font-mono text-emerald-300">H⁽ⁱ⁾ = H⁽ⁱ⁻¹⁾ ⊞ [a₆₃..h₆₃]</code>{' '}
+            (the <Term id="davies-meyer">Davies–Meyer</Term> construction) breaks backward
+            inversion: even when the attacker chooses <code className="font-mono">M₂</code>, they
+            cannot subtract <code className="font-mono">H⁽ⁱ⁻¹⁾</code> from{' '}
+            <code className="font-mono">Y</code> to begin reversing Round 63 because{' '}
+            <code className="font-mono">H⁽ⁱ⁻¹⁾</code> is the exact unknown intermediate state they
+            are trying to find.
           </p>
         </ExplainPanel>
       </section>
