@@ -36,9 +36,10 @@ Before writing frontend code, define how the protocol breaks down visually:
    - Highlight active registers, data paths, and algebraic sub-blocks by semantic color, and make non-trivial sub-operations inspectable on demand down to their elementary inputs/bits so no internal black boxes remain.
    - Cross-link coupled stages when one stage produces values consumed by another (e.g., jumping between a key/schedule table and the round consuming it).
 3. **Iterated / Multi-Chunk Pipelines** *(when a protocol loops over `N` blocks, chunks, chains, or layers)*:
-   - Never duplicate full stage layouts `N` times vertically. Render a compact interactive chain/layer selector showing explicit state carry-over (`State[i] → State[i+1]`) so the stages below inspect one selected iteration at a time, paired with a handoff link to follow one iteration's output into the next.
+   - Never duplicate full stage layouts `N` times vertically. Render a compact standalone interactive chain/layer selector **above the first stage affected by the selected iteration** (never nested inside double frames or wedged mid-pipeline) showing explicit state carry-over (`State[i] → State[i+1]`), and place any inter-iteration handoff or final-output banner cleanly **below** the last stage card so all stage cards end uniformly with `<ExplainPanel>`.
 4. **Differential / Avalanche Mode (`Trace A ⊕ Trace B`)**:
    - Support 1-bit input inversion (or modified parameter comparison) by running the deterministic Rust `trace()` twice and highlighting every changed bit, nibble, word, or tree node downstream.
+   - For variable-length clickable bit/byte grids, paginate cleanly (e.g., 16 bytes/page) with always-visible navigation buttons and keyboard `←`/`→` support; never display hints pointing to hidden controls.
 5. **Composable Sub-Block Drill-Down** *(for composite protocols)*:
    - Clicking an embedded sub-primitive block (e.g., `SHA-256` inside `HMAC`, or `WOTS+` inside `SLH-DSA`) calls `drillDown({ protocolId, contextLabel, params })` with the exact live intermediate bytes from that step.
 6. **Self-Contained Progressive Disclosure**:
@@ -87,6 +88,7 @@ Before writing frontend code, define how the protocol breaks down visually:
    - Use unsigned 32-bit helpers in [bits.ts](../../../web/src/lib/bits.ts) (`>>> 0`, `xorU32`, `popcount32`, `rotr32`) — never rely on raw JS bitwise operators without unsigned coercion.
    - Reuse [ProtocolBlueprint.tsx](../../../web/src/components/ui/ProtocolBlueprint.tsx), [Term.tsx](../../../web/src/components/ui/Term.tsx), [ExplainPanel.tsx](../../../web/src/components/ui/ExplainPanel.tsx) (passing `specUrl`), and [Word32View.tsx](../../../web/src/components/ui/Word32View.tsx).
    - For high-column sparklines or bit bars (e.g., 32 or 64 columns), use `flex` with `flex-1` children rather than non-standard Tailwind `grid-cols-*` classes.
+   - Use consistent **`Stage 1..N`** naming across the blueprint and stage cards, and render mathematical indices cleanly with HTML `<sup>`/`<sub>` (via `ReactNode` labels) rather than mixing Unicode superscript parentheses with dynamic ASCII digits or raw underscores (`K_0`).
 3. **URL Deep-Link State Sync**:
    - Sync meaningful view state (input mode, input value, active round/step, flipped bit index) via `onUpdateParams(...)` so `Share State Link` reproduces the exact state and parent drill-downs pre-populate inputs cleanly.
 
