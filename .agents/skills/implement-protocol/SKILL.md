@@ -18,8 +18,8 @@ Follow this workflow whenever adding a new cryptographic primitive or composite 
 1. **Check Topological Readiness**:
    - Inspect [ROADMAP.md](../../../ROADMAP.md) and [registry.ts](../../../web/src/protocols/registry.ts).
    - Confirm that every upstream dependency listed in `dependencies` is already implemented. Never duplicate an existing sub-primitive inside a composite view — wire clickable sub-blocks to `drillDown(...)` instead.
-2. **Collect Standard & Test Vectors**:
-   - Reference the authoritative specification (NIST FIPS, NIST SP, or IETF RFC).
+2. **Collect Verified Standards, References & Test Vectors**:
+   - Identify the authoritative primary specification (NIST FIPS, NIST SP, IETF RFC, or foundational paper) plus a concise overview (e.g., Wikipedia) and **verify every URL is live** before adding it to `references` in [registry.ts](../../../web/src/protocols/registry.ts). Never guess or fabricate reference URLs.
    - Prepare canonical test vectors covering standard cases and structural edge cases (e.g., empty input, single-byte input, exact block-boundary spillover, multi-block chaining, invalid tag/signature rejection).
 
 ---
@@ -28,18 +28,22 @@ Follow this workflow whenever adding a new cryptographic primitive or composite 
 
 Before writing frontend code, define how the protocol breaks down visually:
 
-1. **Top Live Calculator**:
-   - Reactive inputs (supporting both `UTF-8` and raw `Hex` modes whenever binary inputs or parent-protocol drill-downs apply) + curated one-click specification presets + live reactive output panel.
-2. **Stage-by-Stage Visual Pipeline**:
+1. **Top Live Calculator & Protocol Blueprint**:
+   - Reactive inputs (supporting both `UTF-8` and raw `Hex` modes whenever binary inputs or parent-protocol drill-downs apply) + curated one-click specification presets + live reactive output panel + clickable verified reference links in the protocol header.
+   - Directly below the calculator, render a compact `<ProtocolBlueprint />` summarizing each stage (`input → output` in one line) as both a 10-second bird's-eye map and jump-to-stage navigation.
+2. **Stage-by-Stage Visual Pipeline & Glass-Box Sub-Operations**:
    - Decompose the algorithm into 2–5 logical visual stages (scrollable top-to-bottom or step-by-step with playback controls for multi-round loops).
-   - Highlight active registers, data paths, and algebraic sub-blocks by semantic color.
-3. **Differential / Avalanche Mode (`Trace A ⊕ Trace B`)**:
+   - Highlight active registers, data paths, and algebraic sub-blocks by semantic color, and make non-trivial sub-operations inspectable on demand down to their elementary inputs/bits so no internal black boxes remain.
+   - Cross-link coupled stages when one stage produces values consumed by another (e.g., jumping between a key/schedule table and the round consuming it).
+3. **Iterated / Multi-Chunk Pipelines** *(when a protocol loops over `N` blocks, chunks, chains, or layers)*:
+   - Never duplicate full stage layouts `N` times vertically. Render a compact interactive chain/layer selector showing explicit state carry-over (`State[i] → State[i+1]`) so the stages below inspect one selected iteration at a time, paired with a handoff link to follow one iteration's output into the next.
+4. **Differential / Avalanche Mode (`Trace A ⊕ Trace B`)**:
    - Support 1-bit input inversion (or modified parameter comparison) by running the deterministic Rust `trace()` twice and highlighting every changed bit, nibble, word, or tree node downstream.
-4. **Composable Sub-Block Drill-Down** *(for composite protocols)*:
+5. **Composable Sub-Block Drill-Down** *(for composite protocols)*:
    - Clicking an embedded sub-primitive block (e.g., `SHA-256` inside `HMAC`, or `WOTS+` inside `SLH-DSA`) calls `drillDown({ protocolId, contextLabel, params })` with the exact live intermediate bytes from that step.
-5. **Progressive Disclosure**:
+6. **Self-Contained Progressive Disclosure**:
    - Wrap operators and domain notation in `<Term id="...">` tooltips (adding any new terms to [terms.ts](../../../web/src/glossary/terms.ts)).
-   - Attach a collapsed `<ExplainPanel>` to each major stage containing concise theory/formulas and the clean Rust snippet from `crates/crypto-core`.
+   - Attach a collapsed `<ExplainPanel>` (with clickable `specRef`/`specUrl` and clean Rust snippet) to each major stage. Read together in order, the panels must form a complete, self-contained explanation with **zero unexplained magic constants or hidden state origins** — always explain where initial values/constants come from, and justify non-obvious security steps with the *concrete attack* they prevent.
 
 *(When working interactively with a maintainer, align briefly on the stage breakdown before implementing complex custom visualizations.)*
 
@@ -81,7 +85,7 @@ Before writing frontend code, define how the protocol breaks down visually:
    - `web/src/protocols/<id>/snippets.ts` — presets and clean Rust code excerpts displayed inside `<ExplainPanel>`.
 2. **Shared Primitives & Bitwise Safety**:
    - Use unsigned 32-bit helpers in [bits.ts](../../../web/src/lib/bits.ts) (`>>> 0`, `xorU32`, `popcount32`, `rotr32`) — never rely on raw JS bitwise operators without unsigned coercion.
-   - Reuse [Term.tsx](../../../web/src/components/ui/Term.tsx), [ExplainPanel.tsx](../../../web/src/components/ui/ExplainPanel.tsx), and [Word32View.tsx](../../../web/src/components/ui/Word32View.tsx).
+   - Reuse [ProtocolBlueprint.tsx](../../../web/src/components/ui/ProtocolBlueprint.tsx), [Term.tsx](../../../web/src/components/ui/Term.tsx), [ExplainPanel.tsx](../../../web/src/components/ui/ExplainPanel.tsx) (passing `specUrl`), and [Word32View.tsx](../../../web/src/components/ui/Word32View.tsx).
    - For high-column sparklines or bit bars (e.g., 32 or 64 columns), use `flex` with `flex-1` children rather than non-standard Tailwind `grid-cols-*` classes.
 3. **URL Deep-Link State Sync**:
    - Sync meaningful view state (input mode, input value, active round/step, flipped bit index) via `onUpdateParams(...)` so `Share State Link` reproduces the exact state and parent drill-downs pre-populate inputs cleanly.
