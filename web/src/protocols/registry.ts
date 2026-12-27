@@ -10,6 +10,12 @@ export interface PhaseMeta {
   accent: string;
 }
 
+export interface ProtocolReference {
+  label: string;
+  url: string;
+  kind: 'spec' | 'wikipedia' | 'paper';
+}
+
 export interface ProtocolMeta {
   id: string;
   code: string;
@@ -20,6 +26,7 @@ export interface ProtocolMeta {
   dependencies: string[];
   conceptualDeps?: string[];
   summary: string;
+  references?: ProtocolReference[];
 }
 
 export const PHASES: PhaseMeta[] = [
@@ -42,6 +49,23 @@ export const PROTOCOLS: ProtocolMeta[] = [
     status: 'stable',
     dependencies: [],
     summary: 'Padding, message schedule (W0..W63), 64 compression rounds, and 1-bit avalanche propagation.',
+    references: [
+      {
+        label: 'NIST FIPS 180-4 (PDF)',
+        url: 'https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.180-4.pdf',
+        kind: 'spec',
+      },
+      {
+        label: 'NIST CSRC Page',
+        url: 'https://csrc.nist.gov/pubs/fips/180-4/upd1/final',
+        kind: 'spec',
+      },
+      {
+        label: 'Wikipedia: SHA-2',
+        url: 'https://en.wikipedia.org/wiki/SHA-2',
+        kind: 'wikipedia',
+      },
+    ],
   },
   {
     id: 'hmac',

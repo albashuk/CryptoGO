@@ -3,6 +3,7 @@ import { useState, type ReactNode } from 'react';
 interface ExplainPanelProps {
   title: string;
   specRef?: string;
+  specUrl?: string;
   children: ReactNode;
   rustCode?: string;
   rustSourcePath?: string;
@@ -17,6 +18,7 @@ const REPO_BLOB_BASE = 'https://github.com/albashuk/CryptoGO/blob/main/';
 export function ExplainPanel({
   title,
   specRef,
+  specUrl,
   children,
   rustCode,
   rustSourcePath,
@@ -39,11 +41,22 @@ export function ExplainPanel({
             ▸
           </span>
           <span className="font-medium text-slate-200 group-hover:text-white">{title}</span>
-          {specRef && (
-            <span className="rounded bg-slate-800/90 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
-              {specRef}
-            </span>
-          )}
+          {specRef &&
+            (specUrl ? (
+              <a
+                href={specUrl}
+                target="_blank"
+                rel="noreferrer"
+                onClick={(e) => e.stopPropagation()}
+                className="rounded bg-slate-800/90 px-1.5 py-0.5 font-mono text-[10px] text-indigo-300 transition hover:bg-indigo-500/20 hover:text-indigo-200"
+              >
+                {specRef} ↗
+              </a>
+            ) : (
+              <span className="rounded bg-slate-800/90 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                {specRef}
+              </span>
+            ))}
         </div>
         <span className="font-mono text-[11px] text-slate-400 group-hover:text-indigo-300">
           {rustCode ? 'Explanation & Code' : 'Explanation'}
