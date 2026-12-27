@@ -393,39 +393,46 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
   const pageByteEnd = Math.min(inputBytes.length, pageByteStart + BYTES_PER_BIT_PAGE);
 
   return (
-    <div className="space-y-8">
-      {/* Top Interactive Calculator & Avalanche Bar */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 shadow-xl">
-        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded bg-indigo-500/20 px-2 py-0.5 font-mono text-xs font-semibold text-indigo-300">
-                1.1
-              </span>
-              <h2 className="text-xl font-bold tracking-tight text-white">SHA-256</h2>
-              {protocolMeta?.references?.map((ref) => (
-                <a
-                  key={ref.url}
-                  href={ref.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className={`rounded-md border px-2 py-0.5 font-mono text-[11px] transition ${
-                    ref.kind === 'spec'
-                      ? 'border-indigo-500/40 bg-indigo-500/10 text-indigo-200 hover:border-indigo-400 hover:text-white'
-                      : 'border-slate-700 bg-slate-800/80 text-slate-300 hover:border-slate-500 hover:text-white'
-                  }`}
-                >
-                  {ref.label} ↗
-                </a>
-              ))}
-            </div>
-            <p className="mt-1.5 text-xs text-slate-400">
-              <Term id="merkle-damgard">Merkle–Damgård</Term> iterated hash processing 64-byte
-              (512-bit) message blocks through a 64-word schedule and 64{' '}
-              <Term id="davies-meyer">Davies–Meyer</Term> compression rounds.
-            </p>
-          </div>
+    <div className="space-y-6">
+      {/* Protocol Title & Verified References Header */}
+      <section className="space-y-1.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="rounded bg-indigo-500/20 px-2 py-0.5 font-mono text-xs font-semibold text-indigo-300">
+            1.1
+          </span>
+          <h2 className="text-2xl font-bold tracking-tight text-white">SHA-256</h2>
+          {protocolMeta?.references?.map((ref) => (
+            <a
+              key={ref.url}
+              href={ref.url}
+              target="_blank"
+              rel="noreferrer"
+              className={`rounded-md border px-2 py-0.5 font-mono text-[11px] transition ${
+                ref.kind === 'spec'
+                  ? 'border-indigo-500/40 bg-indigo-500/10 text-indigo-200 hover:border-indigo-400 hover:text-white'
+                  : 'border-slate-700 bg-slate-800/80 text-slate-300 hover:border-slate-500 hover:text-white'
+              }`}
+            >
+              {ref.label} ↗
+            </a>
+          ))}
+        </div>
+        <p className="text-xs text-slate-400">
+          <Term id="merkle-damgard">Merkle–Damgård</Term> iterated hash processing 64-byte (512-bit)
+          message blocks through a 64-word schedule and 64{' '}
+          <Term id="davies-meyer">Davies–Meyer</Term> compression rounds.
+        </p>
+      </section>
 
+      {/* High-Level Protocol Blueprint / Jump-to-Stage TOC */}
+      <ProtocolBlueprint steps={SHA256_BLUEPRINT_STEPS} />
+
+      {/* Interactive Calculator, Presets & Avalanche Bar */}
+      <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 shadow-xl">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <span className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+            Interactive Playground
+          </span>
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
             <span className="mr-1 text-slate-500">Presets:</span>
             {SHA256_PRESETS.map((preset) => (
@@ -752,9 +759,6 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
           </div>
         </div>
       </section>
-
-      {/* High-Level Protocol Blueprint / Jump-to-Stage TOC */}
-      <ProtocolBlueprint steps={SHA256_BLUEPRINT_STEPS} />
 
       {/* INTERACTIVE MERKLE-DAMGARD BLOCK CHAIN (above Stage 1) */}
       <MerkleDamgardChain

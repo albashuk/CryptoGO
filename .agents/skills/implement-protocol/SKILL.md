@@ -28,9 +28,9 @@ Follow this workflow whenever adding a new cryptographic primitive or composite 
 
 Before writing frontend code, define how the protocol breaks down visually:
 
-1. **Top Live Calculator & Protocol Blueprint**:
-   - Reactive inputs (supporting both `UTF-8` and raw `Hex` modes whenever binary inputs or parent-protocol drill-downs apply) + curated one-click specification presets + live reactive output panel + clickable verified reference links in the protocol header.
-   - Directly below the calculator, render a compact `<ProtocolBlueprint />` summarizing each stage (`input → output` in one line) as both a 10-second bird's-eye map and jump-to-stage navigation.
+1. **Header, Protocol Blueprint & Live Calculator**:
+   - Start with the protocol title, clickable verified reference links, and a compact `<ProtocolBlueprint />` summarizing each stage (`input → output` in one line) as a 10-second bird's-eye map and jump-to-stage navigation.
+   - Directly below the blueprint, render the interactive calculator: reactive inputs (supporting both `UTF-8` and raw `Hex` modes whenever binary inputs or parent-protocol drill-downs apply), curated one-click specification presets, and the live reactive output panel.
 2. **Stage-by-Stage Visual Pipeline & Glass-Box Sub-Operations**:
    - Decompose the algorithm into 2–5 logical visual stages (scrollable top-to-bottom or step-by-step with playback controls for multi-round loops).
    - Highlight active registers, data paths, and algebraic sub-blocks by semantic color, and make non-trivial sub-operations inspectable on demand down to their elementary inputs/bits so no internal black boxes remain.
