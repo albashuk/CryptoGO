@@ -1914,50 +1914,6 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
             ))}
           </div>
 
-          {/* Multi-Block Handoff Bridge OR Final Digest Concatenation */}
-          {!isFinalBlock ? (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-500/40 bg-emerald-950/25 px-4 py-3 text-xs">
-              <div className="space-y-0.5">
-                <div className="font-semibold text-emerald-200">
-                  State Handoff: H<sup>{selectedBlock + 1}</sup> flows directly into Block{' '}
-                  {selectedBlock + 2}
-                </div>
-                <p className="text-slate-300">
-                  These 8 output words become <code className="font-mono">IV[0..7]</code> (and Round
-                  0 starting registers <code className="font-mono">a..h</code>) for Block{' '}
-                  {selectedBlock + 2}.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => followHandoffToBlock(selectedBlock + 1)}
-                className="rounded-lg border border-emerald-400/60 bg-emerald-500/20 px-3.5 py-2 font-mono font-semibold text-emerald-100 transition hover:bg-emerald-500/35"
-              >
-                Follow H<sup>{selectedBlock + 1}</sup> into Block {selectedBlock + 2} →
-              </button>
-            </div>
-          ) : (
-            <div className="rounded-xl border border-emerald-500/35 bg-emerald-950/20 px-4 py-3 text-xs">
-              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-                <span className="font-semibold text-emerald-200">
-                  Final Output: Concatenate H<sup>{selectedBlock + 1}</sup>[0..7] → 256-Bit SHA-256
-                  Digest
-                </span>
-                <span className="font-mono text-[11px] text-slate-400">
-                  8 × 32 bits = 256 bits (64 hex chars)
-                </span>
-              </div>
-              <div className="font-mono text-xs break-all text-emerald-300">
-                {traceA.digest_words.map((w, i) => (
-                  <span key={i}>
-                    {i > 0 && <span className="mx-1 text-slate-600">‖</span>}
-                    {formatHex32(w)}
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
-
           <ExplainPanel
             title="Why Davies–Meyer feed-forward is essential (the Meet-in-the-Middle attack)"
             specRef="FIPS 180-4 §6.2.2 (Step 4)"
@@ -2069,6 +2025,50 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
             </p>
           </ExplainPanel>
         </section>
+
+      {/* Multi-Block State Handoff Bridge OR Final Digest Concatenation */}
+      {!isFinalBlock ? (
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-500/40 bg-emerald-950/25 px-5 py-4 text-xs">
+          <div className="space-y-0.5">
+            <div className="font-semibold text-emerald-200">
+              State Handoff: H<sup>{selectedBlock + 1}</sup> flows directly into Block{' '}
+              {selectedBlock + 2}
+            </div>
+            <p className="text-slate-300">
+              These 8 output words become <code className="font-mono">IV[0..7]</code> (and Round 0
+              starting registers <code className="font-mono">a..h</code>) for Block{' '}
+              {selectedBlock + 2}.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => followHandoffToBlock(selectedBlock + 1)}
+            className="rounded-lg border border-emerald-400/60 bg-emerald-500/20 px-3.5 py-2 font-mono font-semibold text-emerald-100 transition hover:bg-emerald-500/35"
+          >
+            Follow H<sup>{selectedBlock + 1}</sup> into Block {selectedBlock + 2} →
+          </button>
+        </section>
+      ) : (
+        <section className="rounded-2xl border border-emerald-500/35 bg-emerald-950/20 px-5 py-4 text-xs">
+          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-emerald-200">
+              Final Output: Concatenate H<sup>{selectedBlock + 1}</sup>[0..7] → 256-Bit SHA-256
+              Digest
+            </span>
+            <span className="font-mono text-[11px] text-slate-400">
+              8 × 32 bits = 256 bits (64 hex chars)
+            </span>
+          </div>
+          <div className="font-mono text-xs break-all text-emerald-300">
+            {traceA.digest_words.map((w, i) => (
+              <span key={i}>
+                {i > 0 && <span className="mx-1 text-slate-600">‖</span>}
+                {formatHex32(w)}
+              </span>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   );
 }
