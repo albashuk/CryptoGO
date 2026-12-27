@@ -86,7 +86,7 @@ pub fn expand_message_schedule(block: &[u8; 64]) -> [u32; 64] {
     w
 }`;
 
-export const COMPRESS_RUST_SNIPPET = `// Initial hash state H⁽⁰⁾ = frac(√2..√19), round constants K = frac(∛2..∛311)
+export const COMPRESS_RUST_SNIPPET = `// Initial hash state H0 = frac(√2..√19), round constants K = frac(∛2..∛311)
 pub const H0: [u32; 8] = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
     0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,

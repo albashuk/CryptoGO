@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { formatHex32, popcount32, wordToBits32, xorU32 } from '../../lib/bits';
 
 interface Word32ViewProps {
-  label?: string;
-  sublabel?: string;
+  label?: ReactNode;
+  sublabel?: ReactNode;
   value: number;
   /** Optional comparison value from Trace B (Avalanche / Bit-Flip mode). */
   altValue?: number;

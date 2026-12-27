@@ -105,7 +105,7 @@ export const GLOSSARY_TERMS: Record<string, GlossaryTerm> = {
   },
   'iv-h0': {
     id: 'iv-h0',
-    symbol: 'H⁽⁰⁾',
+    symbol: 'H⁰',
     title: 'Initial Hash Value (IV)',
     formula: 'frac(√2), frac(√3), frac(√5), …, frac(√19)',
     summary:
@@ -123,9 +123,9 @@ export const GLOSSARY_TERMS: Record<string, GlossaryTerm> = {
     id: 'davies-meyer',
     symbol: 'DM',
     title: 'Davies–Meyer Feed-Forward',
-    formula: 'H⁽ⁱ⁾ = H⁽ⁱ⁻¹⁾ ⊞ Compress(H⁽ⁱ⁻¹⁾, M⁽ⁱ⁾)',
+    formula: 'Hⁱ = Hⁱ⁻¹ ⊞ Compress(Hⁱ⁻¹, Blockᵢ)',
     summary:
-      'Adds the block’s starting state H⁽ⁱ⁻¹⁾ back into the round-63 registers [a..h]. Without this feed-forward addition, anyone knowing W[0..63] could invert all 64 rounds backward!',
+      'Adds the block’s starting state Hⁱ⁻¹ back into the round-63 registers [a₆₃..h₆₃]. Prevents an attacker who chooses M₂ from inverting rounds backward in a Meet-in-the-Middle attack.',
   },
   avalanche: {
     id: 'avalanche',
@@ -139,8 +139,8 @@ export const GLOSSARY_TERMS: Record<string, GlossaryTerm> = {
     id: 'merkle-damgard',
     symbol: 'MD',
     title: 'Merkle–Damgård Construction',
-    formula: 'H⁽ⁱ⁾ = f(H⁽ⁱ⁻¹⁾, Blockᵢ)  for i = 1..N',
+    formula: 'Hⁱ = f(Hⁱ⁻¹, Blockᵢ)  for i = 1..N',
     summary:
-      'Processes arbitrary-length padded messages sequentially in 512-bit blocks, chaining each block’s 256-bit output state as the IV for the next block.',
+      'Processes arbitrary-length padded messages sequentially in 64-byte blocks, chaining each block’s 256-bit output state Hⁱ as the IV for the next block.',
   },
 };
