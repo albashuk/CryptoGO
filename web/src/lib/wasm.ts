@@ -2,6 +2,8 @@ import init, {
   decode_hex,
   engine_version,
   flip_bit_bytes,
+  hkdf_sha256_trace,
+  hmac_sha256_trace,
   sha256_trace,
   xor_preview_utf8,
 } from '../wasm/crypto_wasm';
@@ -66,6 +68,67 @@ export interface Sha256Trace {
   digest_hex: string;
 }
 
+export interface HmacKeyTrace {
+  original_key_bytes: number[];
+  original_key_hex: string;
+  original_key_len: number;
+  was_hashed: boolean;
+  hashed_key_bytes: number[] | null;
+  hashed_key_hex: string | null;
+  zero_pad_bytes: number;
+  normalized_key_bytes: number[];
+  normalized_key_hex: string;
+}
+
+export interface HmacSha256Trace {
+  key_step: HmacKeyTrace;
+  ipad_key_bytes: number[];
+  ipad_key_hex: string;
+  opad_key_bytes: number[];
+  opad_key_hex: string;
+  message_bytes: number[];
+  message_hex: string;
+  inner_input_bytes: number[];
+  inner_input_hex: string;
+  inner_hash_bytes: number[];
+  inner_hash_hex: string;
+  outer_input_bytes: number[];
+  outer_input_hex: string;
+  mac_bytes: number[];
+  mac_hex: string;
+  naive_prefix_mac_hex: string;
+}
+
+export interface HkdfExpandBlockTrace {
+  counter: number;
+  prev_block_bytes: number[];
+  prev_block_hex: string;
+  hmac_input_bytes: number[];
+  hmac_input_hex: string;
+  output_block_bytes: number[];
+  output_block_hex: string;
+  used_bytes: number;
+}
+
+export interface HkdfSha256Trace {
+  salt_provided_bytes: number[];
+  salt_provided_hex: string;
+  salt_was_empty: boolean;
+  effective_salt_bytes: number[];
+  effective_salt_hex: string;
+  ikm_bytes: number[];
+  ikm_hex: string;
+  info_bytes: number[];
+  info_hex: string;
+  prk_bytes: number[];
+  prk_hex: string;
+  requested_len: number;
+  block_count: number;
+  blocks: HkdfExpandBlockTrace[];
+  okm_bytes: number[];
+  okm_hex: string;
+}
+
 let initPromise: Promise<void> | null = null;
 
 export function ensureWasmReady(): Promise<void> {
@@ -98,4 +161,22 @@ export async function flipBitInBytes(bytes: Uint8Array, bitIndex: number): Promi
 export async function computeSha256Trace(bytes: Uint8Array): Promise<Sha256Trace> {
   await ensureWasmReady();
   return sha256_trace(bytes) as Sha256Trace;
+}
+
+export async function computeHmacSha256Trace(
+  key: Uint8Array,
+  message: Uint8Array,
+): Promise<HmacSha256Trace> {
+  await ensureWasmReady();
+  return hmac_sha256_trace(key, message) as HmacSha256Trace;
+}
+
+export async function computeHkdfSha256Trace(
+  salt: Uint8Array,
+  ikm: Uint8Array,
+  info: Uint8Array,
+  length: number,
+): Promise<HkdfSha256Trace> {
+  await ensureWasmReady();
+  return hkdf_sha256_trace(salt, ikm, info, length) as HkdfSha256Trace;
 }

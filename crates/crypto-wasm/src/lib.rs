@@ -33,3 +33,23 @@ pub fn sha256_trace(message: &[u8]) -> Result<JsValue, JsValue> {
     let trace = crypto_core::sha256::trace(message);
     serde_wasm_bindgen::to_value(&trace).map_err(|err| JsValue::from_str(&err.to_string()))
 }
+
+/// Executes RFC 2104 HMAC-SHA-256 and returns key normalization, pads, inner/outer passes, and tag.
+#[wasm_bindgen]
+pub fn hmac_sha256_trace(key: &[u8], message: &[u8]) -> Result<JsValue, JsValue> {
+    let trace = crypto_core::hmac::trace(key, message);
+    serde_wasm_bindgen::to_value(&trace).map_err(|err| JsValue::from_str(&err.to_string()))
+}
+
+/// Executes RFC 5869 HKDF-SHA-256 (Extract + Expand) and returns the full execution trace.
+#[wasm_bindgen]
+pub fn hkdf_sha256_trace(
+    salt: &[u8],
+    ikm: &[u8],
+    info: &[u8],
+    length: usize,
+) -> Result<JsValue, JsValue> {
+    let trace = crypto_core::hkdf::trace(salt, ikm, info, length)
+        .map_err(|err| JsValue::from_str(&err.to_string()))?;
+    serde_wasm_bindgen::to_value(&trace).map_err(|err| JsValue::from_str(&err.to_string()))
+}
