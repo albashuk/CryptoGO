@@ -49,15 +49,15 @@ const BYTES_PER_BIT_PAGE = 16;
 const SHA256_BLUEPRINT_STEPS: BlueprintStep[] = [
   {
     id: 'stage-1',
-    badge: 'Stage 1 · Outer',
+    badge: 'Stage 1',
     title: 'Padding & 64B Slicing',
     io: 'M → N × 64-byte blocks',
-    summary: 'Pads the whole message once at the end (0x80 + zeros + 64-bit length), then slices into 64B blocks.',
+    summary: 'Pads the message once at the end (0x80 + zeros + 64-bit length), then slices into 64B blocks.',
     accent: 'sky',
   },
   {
     id: 'stage-2',
-    badge: 'Stage 2 · Per Block',
+    badge: 'Stage 2',
     title: 'Message Schedule',
     io: '16 words → 64 words (W₀..W₆₃)',
     summary: 'Stretches each block’s 16 words into 64 interdependent words via σ₀ and σ₁ rotations.',
@@ -65,7 +65,7 @@ const SHA256_BLUEPRINT_STEPS: BlueprintStep[] = [
   },
   {
     id: 'stage-3',
-    badge: 'Stage 3 · Per Block',
+    badge: 'Stage 3',
     title: '64-Round Compression',
     io: 'Hⁱ⁻¹ + W₀..W₆₃ → [a₆₃..h₆₃]',
     summary: 'Scrambles 8 working registers (a..h) across 64 rounds using Ch, Maj, Σ₀, Σ₁, and primes Kₜ.',
@@ -73,7 +73,7 @@ const SHA256_BLUEPRINT_STEPS: BlueprintStep[] = [
   },
   {
     id: 'stage-4',
-    badge: 'Stage 4 · Per Block',
+    badge: 'Stage 4',
     title: 'Davies–Meyer Feed-Forward',
     io: 'Hⁱ⁻¹ ⊞ [a₆₃..h₆₃] → Hⁱ',
     summary: 'Adds the block’s starting state back in to prevent backward inversion; chains Hⁱ into the next block.',
@@ -756,7 +756,20 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
       {/* High-Level Protocol Blueprint / Jump-to-Stage TOC */}
       <ProtocolBlueprint steps={SHA256_BLUEPRINT_STEPS} />
 
-      {/* STAGE 1 (OUTER): MESSAGE PADDING & 64-BYTE SLICING */}
+      {/* INTERACTIVE MERKLE-DAMGARD BLOCK CHAIN (above Stage 1) */}
+      <MerkleDamgardChain
+        blocksA={traceA.blocks}
+        blocksB={traceB?.blocks ?? null}
+        selectedBlock={selectedBlock}
+        onSelectBlock={(idx) => {
+          setIsPlaying(false);
+          setSelectedBlock(idx);
+        }}
+        flippedByteIndex={flippedByteIndex}
+        pulseHandoff={pulseHandoff}
+      />
+
+      {/* STAGE 1: MESSAGE PADDING & 64-BYTE SLICING */}
       <section
         id="stage-1"
         className="scroll-mt-28 space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-5"
@@ -765,7 +778,7 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
           <div className="space-y-0.5">
             <div className="flex flex-wrap items-center gap-2">
               <span className="rounded bg-sky-500/20 px-2 py-0.5 font-mono text-xs font-semibold text-sky-300">
-                Stage 1 · Whole Message
+                Stage 1
               </span>
               <h3 className="text-base font-semibold text-white">
                 Message Padding &amp; 64-Byte Block Slicing (Block {selectedBlock + 1} of{' '}
@@ -775,7 +788,7 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
             <p className="text-xs text-slate-400">
               Pads the entire message once using <Term id="padding-10star">10* padding</Term> + a
               64-bit <Term id="big-endian">big-endian</Term> bit-length, then slices into 64-byte
-              (512-bit) blocks fed into the outer Merkle–Damgård loop below.
+              (512-bit) blocks.
             </p>
           </div>
 
@@ -798,30 +811,6 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
             </span>
           </div>
         </div>
-
-        {/* Quick slice tabs inside Stage 1 when multi-block */}
-        {traceA.blocks.length > 1 && (
-          <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            <span className="text-slate-400">Inspect padded slice:</span>
-            {traceA.blocks.map((blk) => (
-              <button
-                key={blk.block_index}
-                type="button"
-                onClick={() => {
-                  setIsPlaying(false);
-                  setSelectedBlock(blk.block_index);
-                }}
-                className={`rounded-lg border px-2.5 py-1 font-mono transition ${
-                  selectedBlock === blk.block_index
-                    ? 'border-sky-400 bg-sky-500/20 text-white'
-                    : 'border-slate-800 bg-slate-950/70 text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Block {blk.block_index + 1} (B{blk.block_index * 64}..B{blk.block_index * 64 + 63})
-              </button>
-            ))}
-          </div>
-        )}
 
         {/* 16 words x 4 bytes = 64-byte block map */}
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-8">
@@ -912,23 +901,11 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
         </ExplainPanel>
       </section>
 
-      {/* OUTER MERKLE-DAMGARD BLOCK LOOP ENCLOSING PER-BLOCK STAGES 2, 3, 4 */}
-      <MerkleDamgardChain
-        blocksA={traceA.blocks}
-        blocksB={traceB?.blocks ?? null}
-        selectedBlock={selectedBlock}
-        onSelectBlock={(idx) => {
-          setIsPlaying(false);
-          setSelectedBlock(idx);
-        }}
-        flippedByteIndex={flippedByteIndex}
-        pulseHandoff={pulseHandoff}
+      {/* STAGE 2: MESSAGE SCHEDULE EXPANSION */}
+      <section
+        id="stage-2"
+        className="scroll-mt-28 space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-5"
       >
-        {/* STAGE 2: MESSAGE SCHEDULE EXPANSION */}
-        <section
-          id="stage-2"
-          className="scroll-mt-28 space-y-4 rounded-2xl border border-slate-800 bg-slate-900/70 p-5"
-        >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="space-y-0.5">
               <div className="flex items-center gap-2">
@@ -1238,7 +1215,7 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
         {/* STAGE 3: 64-ROUND COMPRESSION FUNCTION */}
         <section
           id="stage-3"
-          className="scroll-mt-28 space-y-4 rounded-2xl border border-slate-800 bg-slate-900/70 p-5"
+          className="scroll-mt-28 space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-5"
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="space-y-0.5">
@@ -1856,7 +1833,7 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
         {/* STAGE 4: DAVIES-MEYER FEED-FORWARD */}
         <section
           id="stage-4"
-          className="scroll-mt-28 space-y-4 rounded-2xl border border-slate-800 bg-slate-900/70 p-5"
+          className="scroll-mt-28 space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-5"
         >
           <div className="space-y-0.5">
             <div className="flex items-center gap-2">
@@ -1974,7 +1951,7 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
             <div className="rounded-xl border border-emerald-500/35 bg-emerald-950/20 px-4 py-3 text-xs">
               <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                 <span className="font-semibold text-emerald-200">
-                  Final Step: Concatenate H<sup>{selectedBlock + 1}</sup>[0..7] → 256-Bit SHA-256
+                  Final Output: Concatenate H<sup>{selectedBlock + 1}</sup>[0..7] → 256-Bit SHA-256
                   Digest
                 </span>
                 <span className="font-mono text-[11px] text-slate-400">
@@ -2103,7 +2080,6 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
             </p>
           </ExplainPanel>
         </section>
-      </MerkleDamgardChain>
     </div>
   );
 }
