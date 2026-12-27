@@ -143,4 +143,99 @@ export const GLOSSARY_TERMS: Record<string, GlossaryTerm> = {
     summary:
       'Processes arbitrary-length padded messages sequentially in 64-byte blocks, chaining each block’s 256-bit output state Hⁱ as the IV for the next block.',
   },
+  mac: {
+    id: 'mac',
+    symbol: 'MAC',
+    title: 'Message Authentication Code',
+    formula: 'Tag = MAC(K, m)',
+    summary:
+      'A short symmetric authentication tag computed with a shared secret key K. Guarantees both message integrity and sender authenticity, unlike an unkeyed hash.',
+  },
+  hmac: {
+    id: 'hmac',
+    symbol: 'HMAC',
+    title: 'Hash-Based Message Authentication Code',
+    formula: 'HMAC(K, m) = H((K′ ⊕ opad) ‖ H((K′ ⊕ ipad) ‖ m))',
+    summary:
+      'RFC 2104 nested keyed hash construction. Wrapping an inner keyed hash inside an outer keyed hash prevents Merkle–Damgård length-extension attacks.',
+  },
+  ipad: {
+    id: 'ipad',
+    symbol: '0x36',
+    title: 'Inner Pad Constant (ipad)',
+    formula: '0x36 = 00110110₂ repeated 64 times (B bytes)',
+    summary:
+      'XORed with the block-sized key K′ to derive the inner SHA-256 pass key. Differs from opad (0x5c) in 4 bits per byte (256 of 512 bits total).',
+  },
+  opad: {
+    id: 'opad',
+    symbol: '0x5c',
+    title: 'Outer Pad Constant (opad)',
+    formula: '0x5c = 01011100₂ repeated 64 times (B bytes)',
+    summary:
+      'XORed with the block-sized key K′ to derive the outer SHA-256 pass key, ensuring domain separation between the inner and outer hash invocations.',
+  },
+  'length-extension': {
+    id: 'length-extension',
+    symbol: 'H(K‖m‖p‖e)',
+    title: 'Length-Extension Attack',
+    formula: 'Given H(K ‖ m) and |K‖m|, forge H(K ‖ m ‖ pad ‖ extra)',
+    summary:
+      'Because SHA-256 outputs its full internal Merkle–Damgård state Hᴺ directly, an attacker who sees SHA-256(K ‖ m) can resume compression with chosen extra blocks without knowing K. HMAC blocks this by hiding the inner state inside an outer keyed hash.',
+  },
+  'constant-time': {
+    id: 'constant-time',
+    symbol: 'CT ==',
+    title: 'Constant-Time Comparison',
+    formula: 'diff |= computed[i] ⊕ candidate[i]  for all i',
+    summary:
+      'Compares every byte of two MAC tags without early exit. Standard byte-by-byte equality stops at the first mismatch, leaking timing information that lets an attacker forge tags one byte at a time.',
+  },
+  hkdf: {
+    id: 'hkdf',
+    symbol: 'HKDF',
+    title: 'HMAC-Based Extract-and-Expand KDF',
+    formula: 'PRK = Extract(salt, IKM);  OKM = Expand(PRK, info, L)',
+    summary:
+      'RFC 5869 key derivation function separating entropy concentration (Extract) from variable-length, context-bound key stretching (Expand). Used across TLS 1.3, Signal, and Noise.',
+  },
+  ikm: {
+    id: 'ikm',
+    symbol: 'IKM',
+    title: 'Input Keying Material',
+    summary:
+      'Raw secret source entropy (such as a Diffie–Hellman or ML-KEM shared secret) that may have structural bias and should not be used directly as a symmetric key without extraction.',
+  },
+  salt: {
+    id: 'salt',
+    symbol: 'salt',
+    title: 'HKDF Salt',
+    formula: 'Used as HMAC key in PRK = HMAC(salt, IKM)',
+    summary:
+      'An optional non-secret random value that strengthens HKDF-Extract and isolates keys derived from similar secrets. If omitted or empty, RFC 5869 substitutes HashLen (32) zero bytes.',
+  },
+  prk: {
+    id: 'prk',
+    symbol: 'PRK',
+    title: 'Pseudorandom Key',
+    formula: 'PRK = HMAC-SHA256(salt, IKM)  (32 bytes)',
+    summary:
+      'A fixed-length, uniformly pseudorandom 256-bit key produced by HKDF-Extract, suitable as the secret key for one or more HKDF-Expand calls.',
+  },
+  info: {
+    id: 'info',
+    symbol: 'info',
+    title: 'Context & Application Info',
+    formula: 'T(i) = HMAC(PRK, T(i−1) ‖ info ‖ byte(i))',
+    summary:
+      'Optional domain-separation label binding derived keys to a specific protocol, version, cipher suite, or direction (e.g., "tls13 key" vs "tls13 iv") so keys cannot collide across contexts.',
+  },
+  okm: {
+    id: 'okm',
+    symbol: 'OKM',
+    title: 'Output Keying Material',
+    formula: 'OKM = (T(1) ‖ T(2) ‖ … ‖ T(N))[0..L]',
+    summary:
+      'The final L bytes of cryptographically strong key material produced by HKDF-Expand, ready to be sliced into encryption keys, IVs, and MAC keys.',
+  },
 };

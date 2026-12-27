@@ -11,6 +11,12 @@ export interface StackFrame {
   savedScrollY?: number;
 }
 
+export interface DrillDownTarget {
+  protocolId: string;
+  contextLabel?: string;
+  params?: Record<string, string>;
+}
+
 interface DocumentWithViewTransition {
   startViewTransition?: (callback: () => void) => void;
 }
@@ -64,16 +70,28 @@ export function useContextStack() {
 
   const currentFrame = stack.length > 0 ? stack[stack.length - 1] : null;
 
-  // Sync browser Back/Forward hash navigation when at top-level routes
+  // Sync browser Back/Forward hash navigation with the context stack
   useEffect(() => {
     const onHashChange = () => {
-      const parsed = parseLocationHash(window.location.hash);
+      const currentHash = window.location.hash;
+      const parsed = parseLocationHash(currentHash);
       setStack((prev) => {
         const top = prev.length > 0 ? prev[prev.length - 1] : null;
-        const nextTop = parsed.length > 0 ? parsed[0] : null;
-        if (!top && !nextTop) return prev;
-        if (top && nextTop && top.protocolId === nextTop.protocolId && prev.length > 1) {
+        if (top && serializeFrameToHash(top) === currentHash) {
           return prev;
+        }
+        if (prev.length > 1) {
+          const parentIdx = prev.findIndex((frame) => serializeFrameToHash(frame) === currentHash);
+          if (parentIdx >= 0) {
+            const target = prev[parentIdx];
+            if (target.savedScrollY !== undefined) {
+              const restoreY = target.savedScrollY;
+              requestAnimationFrame(() => {
+                window.scrollTo({ top: restoreY, behavior: 'instant' as ScrollBehavior });
+              });
+            }
+            return prev.slice(0, parentIdx + 1);
+          }
         }
         return parsed;
       });
@@ -110,7 +128,7 @@ export function useContextStack() {
   );
 
   const drillDown = useCallback(
-    (target: { protocolId: string; contextLabel?: string; params?: Record<string, string> }) => {
+    (target: DrillDownTarget) => {
       const meta = PROTOCOL_BY_ID.get(target.protocolId);
       if (!meta || !isProtocolOpenable(meta)) return;
       const scrollY = typeof window !== 'undefined' ? window.scrollY : 0;

@@ -44,7 +44,15 @@ export function ProtocolBlueprint({
         <span className="text-[11px] text-slate-500">{subtitle}</span>
       </div>
 
-      <div className="grid gap-2.5 md:grid-cols-2 lg:grid-cols-4">
+      <div
+        className={`grid gap-2.5 ${
+          steps.length === 3
+            ? 'md:grid-cols-3'
+            : steps.length === 2
+              ? 'md:grid-cols-2'
+              : 'md:grid-cols-2 lg:grid-cols-4'
+        }`}
+      >
         {steps.map((step, idx) => {
           const badgeClass = ACCENT_BADGE[step.accent ?? 'indigo'];
           return (
