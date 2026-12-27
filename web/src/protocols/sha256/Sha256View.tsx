@@ -663,7 +663,7 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
           </div>
 
           {/* Right: Live Output Digest */}
-          <div className="flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-950/90 p-4 lg:col-span-6">
+          <div className="flex flex-col rounded-xl border border-slate-800 bg-slate-950/90 p-4 lg:col-span-6">
             <div className="space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
@@ -740,21 +740,6 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
                   </div>
                 </div>
               )}
-            </div>
-
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-3 text-[11px] text-slate-400">
-              <span>
-                Initial IV:{' '}
-                <code className="font-mono text-slate-300">
-                  H<sup>0</sup> = frac(√2..√19)
-                </code>
-              </span>
-              <span>
-                Currently inspecting:{' '}
-                <strong className="font-mono text-indigo-300">
-                  Block {selectedBlock + 1}/{traceA.blocks.length}
-                </strong>
-              </span>
             </div>
           </div>
         </div>
