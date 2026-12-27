@@ -9,6 +9,7 @@ import {
   getEffectiveStatus,
   isProtocolOpenable,
 } from './protocols/registry';
+import { HmacHkdfView } from './protocols/hmac/HmacHkdfView';
 import { Sha256View } from './protocols/sha256/Sha256View';
 
 const REPO_URL = 'https://github.com/albashuk/CryptoGO';
@@ -23,6 +24,7 @@ export function App() {
     stack,
     currentFrame,
     openProtocol,
+    drillDown,
     popToIndex,
     goBack,
     goHome,
@@ -190,9 +192,14 @@ export function App() {
                         <button
                           type="button"
                           onClick={() => popToIndex(idx)}
-                          className="text-indigo-300 transition hover:text-white"
+                          className="inline-flex items-center gap-1.5 text-indigo-300 transition hover:text-white"
                         >
-                          {meta ? `${meta.code} ${meta.name}` : frame.protocolId}
+                          <span>{meta ? `${meta.code} ${meta.name}` : frame.protocolId}</span>
+                          {frame.contextLabel && (
+                            <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[10px] text-indigo-200/90">
+                              {frame.contextLabel}
+                            </span>
+                          )}
                         </button>
                       )}
                     </span>
@@ -248,7 +255,19 @@ export function App() {
             <RoadmapGraph onOpenProtocol={(id) => openProtocol(id)} />
           </>
         ) : currentFrame.protocolId === 'sha256' ? (
-          <Sha256View params={currentFrame.params} onUpdateParams={updateCurrentParams} />
+          <Sha256View
+            key={`sha256-${stack.length}`}
+            params={currentFrame.params}
+            onUpdateParams={updateCurrentParams}
+          />
+        ) : currentFrame.protocolId === 'hmac' ? (
+          <HmacHkdfView
+            key={`hmac-${stack.length}`}
+            params={currentFrame.params}
+            contextLabel={currentFrame.contextLabel}
+            onUpdateParams={updateCurrentParams}
+            onDrillDown={drillDown}
+          />
         ) : null}
       </main>
 

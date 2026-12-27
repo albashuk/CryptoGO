@@ -73,9 +73,36 @@ export const PROTOCOLS: ProtocolMeta[] = [
     name: 'HMAC & HKDF',
     standard: 'RFC 2104 / 5869',
     phase: 1,
-    status: 'planned',
+    status: 'stable',
     dependencies: ['sha256'],
     summary: 'Keyed message authentication avoiding length-extension attacks, plus extract-and-expand key derivation.',
+    references: [
+      {
+        label: 'IETF RFC 2104 (HMAC)',
+        url: 'https://www.rfc-editor.org/rfc/rfc2104',
+        kind: 'spec',
+      },
+      {
+        label: 'IETF RFC 4231 (Vectors)',
+        url: 'https://www.rfc-editor.org/rfc/rfc4231',
+        kind: 'spec',
+      },
+      {
+        label: 'IETF RFC 5869 (HKDF)',
+        url: 'https://www.rfc-editor.org/rfc/rfc5869',
+        kind: 'spec',
+      },
+      {
+        label: 'Wikipedia: HMAC',
+        url: 'https://en.wikipedia.org/wiki/HMAC',
+        kind: 'wikipedia',
+      },
+      {
+        label: 'Wikipedia: HKDF',
+        url: 'https://en.wikipedia.org/wiki/HKDF',
+        kind: 'wikipedia',
+      },
+    ],
   },
   {
     id: 'sha3',
