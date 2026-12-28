@@ -1,23 +1,29 @@
-import { useEffect, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { BitFlipGrid } from '../../components/ui/BitFlipGrid';
+import { ByteDiffGrid } from '../../components/ui/ByteDiffGrid';
 import { ExplainPanel } from '../../components/ui/ExplainPanel';
 import { ProtocolBlueprint, type BlueprintStep } from '../../components/ui/ProtocolBlueprint';
 import { Term } from '../../components/ui/Term';
 import { Word32View } from '../../components/ui/Word32View';
 import {
+  applyBitFlips,
   byteToBits8,
   bytesToHex,
+  clampFlipsToLength,
   countDiffBitsBytes,
   formatByteHex,
   formatHex32,
+  parseFlipsParams,
   popcount32,
   rotr32,
+  serializeFlipsParams,
   shr32,
+  wordToBits32,
   xorU32,
 } from '../../lib/bits';
 import {
   computeSha256Trace,
   decodeHexBytes,
-  flipBitInBytes,
   type Sha256Trace,
 } from '../../lib/wasm';
 import { PROTOCOL_BY_ID } from '../registry';
@@ -44,7 +50,21 @@ type MixerFocus = 'all' | 't1' | 't2' | 'shift';
 const REGISTER_NAMES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'] as const;
 const T1_INPUT_REGS = new Set([4, 5, 6, 7]); // e, f, g, h
 const T2_INPUT_REGS = new Set([0, 1, 2]); // a, b, c
-const BYTES_PER_BIT_PAGE = 16;
+
+function initialInputBytes(mode: InputMode, utf8: string, hex: string): Uint8Array {
+  if (mode === 'utf8') {
+    return new TextEncoder().encode(utf8);
+  }
+  const cleaned = hex.replace(/^0x/i, '').replace(/[\s_]+/g, '');
+  if (cleaned.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(cleaned)) {
+    return new Uint8Array();
+  }
+  const out = new Uint8Array(cleaned.length / 2);
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = Number.parseInt(cleaned.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
 
 const SHA256_BLUEPRINT_STEPS: BlueprintStep[] = [
   {
@@ -107,12 +127,7 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
   );
   const [hexError, setHexError] = useState<string | null>(null);
 
-  const [flipBit, setFlipBit] = useState<number | null>(() => {
-    if (params.flip === undefined) return null;
-    const bit = Number.parseInt(params.flip, 10);
-    return Number.isNaN(bit) || bit < 0 ? null : bit;
-  });
-  const [bytePage, setBytePage] = useState<number>(0);
+  const [flippedBits, setFlippedBits] = useState<Set<number>>(() => parseFlipsParams(params));
 
   const [selectedBlock, setSelectedBlock] = useState<number>(() =>
     clampInt(params.block, 0, 0, 64),
@@ -132,7 +147,7 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
   const [copiedDigest, setCopiedDigest] = useState(false);
 
   const [inputBytes, setInputBytes] = useState<Uint8Array>(() =>
-    new TextEncoder().encode('abc'),
+    initialInputBytes(initialMode, params.msg ?? 'abc', params.hex ?? '616263'),
   );
   const [traceA, setTraceA] = useState<Sha256Trace | null>(null);
   const [traceB, setTraceB] = useState<Sha256Trace | null>(null);
@@ -172,40 +187,26 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
     };
   }, [mode, utf8Input, hexInput]);
 
-  // Clamp flipBit and bytePage when input length changes
+  // Clamp flippedBits when input length shrinks
   const totalInputBits = inputBytes.length * 8;
-  const totalBytePages = Math.max(1, Math.ceil(inputBytes.length / BYTES_PER_BIT_PAGE));
 
   useEffect(() => {
-    if (flipBit !== null && totalInputBits === 0) {
-      setFlipBit(null);
-    } else if (flipBit !== null && flipBit >= totalInputBits) {
-      setFlipBit(totalInputBits - 1);
-    }
-  }, [flipBit, totalInputBits]);
+    setFlippedBits((prev) => {
+      if (prev.size === 0) return prev;
+      const clamped = clampFlipsToLength(prev, inputBytes.length);
+      return clamped.size === prev.size ? prev : clamped;
+    });
+  }, [inputBytes.length]);
 
-  useEffect(() => {
-    if (bytePage >= totalBytePages) {
-      setBytePage(totalBytePages - 1);
-    }
-  }, [bytePage, totalBytePages]);
-
-  // Keep the active flipped bit visible in the paginated byte strip
-  useEffect(() => {
-    if (flipBit !== null) {
-      const targetPage = Math.floor(Math.floor(flipBit / 8) / BYTES_PER_BIT_PAGE);
-      setBytePage(targetPage);
-    }
-  }, [flipBit]);
-
-  // Execute Rust WASM SHA-256 tracer (and differential shadow trace when flipBit is active)
+  // Execute Rust WASM SHA-256 tracer (and differential shadow trace when any bit is flipped)
   useEffect(() => {
     let active = true;
     (async () => {
       const primary = await computeSha256Trace(inputBytes);
       let secondary: Sha256Trace | null = null;
-      if (flipBit !== null && flipBit < inputBytes.length * 8) {
-        const modified = await flipBitInBytes(inputBytes, flipBit);
+      const validFlips = clampFlipsToLength(flippedBits, inputBytes.length);
+      if (validFlips.size > 0) {
+        const modified = applyBitFlips(inputBytes, validFlips);
         secondary = await computeSha256Trace(modified);
       }
       if (!active) return;
@@ -215,7 +216,7 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
     return () => {
       active = false;
     };
-  }, [inputBytes, flipBit]);
+  }, [inputBytes, flippedBits]);
 
   // Clamp selected block index when block count changes
   useEffect(() => {
@@ -226,16 +227,29 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
 
   // Sync URL hash parameters cleanly for shareable lecture links
   useEffect(() => {
+    const serialized = serializeFlipsParams(flippedBits, inputBytes.length);
     onUpdateParams({
       mode,
       msg: mode === 'utf8' ? utf8Input : null,
       hex: mode === 'hex' ? hexInput : null,
-      flip: flipBit !== null ? String(flipBit) : null,
+      flips: serialized.flips,
+      diffHex: serialized.diffHex,
+      flip: null,
       block: selectedBlock > 0 ? String(selectedBlock) : null,
       round: selectedRound > 0 ? String(selectedRound) : null,
       word: selectedWord !== 16 ? String(selectedWord) : null,
     });
-  }, [mode, utf8Input, hexInput, flipBit, selectedBlock, selectedRound, selectedWord, onUpdateParams]);
+  }, [
+    mode,
+    utf8Input,
+    hexInput,
+    flippedBits,
+    inputBytes.length,
+    selectedBlock,
+    selectedRound,
+    selectedWord,
+    onUpdateParams,
+  ]);
 
   // Round playback timer
   useEffect(() => {
@@ -270,50 +284,39 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
       setHexInput(value);
     }
     setSelectedBlock(0);
-    setBytePage(0);
+    setFlippedBits(new Set());
+  };
+
+  const toggleBit = (bitIndex: number) => {
+    setFlippedBits((prev) => {
+      const next = new Set(prev);
+      if (next.has(bitIndex)) next.delete(bitIndex);
+      else next.add(bitIndex);
+      return next;
+    });
   };
 
   const toggleAvalanche = () => {
-    if (flipBit !== null) {
-      setFlipBit(null);
+    if (flippedBits.size > 0) {
+      setFlippedBits(new Set());
       return;
     }
     if (totalInputBits === 0) {
       setMode('utf8');
       setUtf8Input('abc');
-      setFlipBit(0);
+      setFlippedBits(new Set([0]));
       return;
     }
-    setFlipBit(bytePage * BYTES_PER_BIT_PAGE * 8);
+    setFlippedBits(new Set([0]));
   };
 
-  const stepFlipBit = (delta: number) => {
+  const stepSingleBit = (delta: number) => {
     if (totalInputBits === 0) return;
-    setFlipBit((prev) => {
-      const base = prev ?? 0;
-      return (base + delta + totalInputBits) % totalInputBits;
+    setFlippedBits((prev) => {
+      if (prev.size !== 1) return prev;
+      const [only] = Array.from(prev);
+      return new Set([(only + delta + totalInputBits) % totalInputBits]);
     });
-  };
-
-  const handleBitPanelKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
-      return;
-    }
-    if (e.key === 'ArrowLeft') {
-      e.preventDefault();
-      if (flipBit !== null) {
-        stepFlipBit(-1);
-      } else if (bytePage > 0) {
-        setBytePage((p) => p - 1);
-      }
-    } else if (e.key === 'ArrowRight') {
-      e.preventDefault();
-      if (flipBit !== null) {
-        stepFlipBit(1);
-      } else if (bytePage < totalBytePages - 1) {
-        setBytePage((p) => p + 1);
-      }
-    }
   };
 
   const followHandoffToBlock = (nextBlockIndex: number) => {
@@ -386,11 +389,11 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
   const paddingStartOffset = selectedBlock * 64;
   const msgLen = traceA.padding.message_len;
   const totalPadded = traceA.padding.total_padded_bytes;
-  const flippedByteIndex = flipBit !== null ? Math.floor(flipBit / 8) : null;
+  const flippedBlockIndices = new Set<number>();
+  for (const bit of flippedBits) {
+    flippedBlockIndices.add(Math.floor(Math.floor(bit / 8) / 64));
+  }
   const isFinalBlock = selectedBlock === traceA.blocks.length - 1;
-
-  const pageByteStart = bytePage * BYTES_PER_BIT_PAGE;
-  const pageByteEnd = Math.min(inputBytes.length, pageByteStart + BYTES_PER_BIT_PAGE);
 
   return (
     <div className="space-y-6">
@@ -510,233 +513,101 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
               </div>
             )}
 
-            {/* 1-Bit Flip / Avalanche Controller (with pagination & keyboard arrows) */}
-            <div
-              tabIndex={0}
-              onKeyDown={handleBitPanelKeyDown}
-              className={`rounded-xl border p-3 outline-none transition focus:ring-1 focus:ring-indigo-400/60 ${
-                flipBit !== null
-                  ? 'border-rose-500/50 bg-rose-950/20'
-                  : 'border-slate-800 bg-slate-950/70'
-              }`}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs">
+            {/* Multi-Bit Flip / Avalanche Controller */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={toggleAvalanche}
                     className={`rounded-lg border px-3 py-1 font-medium transition ${
-                      flipBit !== null
-                        ? 'border-rose-400/60 bg-rose-500/25 text-rose-100'
-                        : 'border-slate-700 bg-slate-800 text-slate-200 hover:border-rose-400/50 hover:text-white'
+                      flippedBits.size > 0
+                        ? 'border-amber-400/60 bg-amber-500/20 text-amber-100'
+                        : 'border-slate-700 bg-slate-800 text-slate-200 hover:border-amber-400/50 hover:text-white'
                     }`}
                   >
-                    {flipBit !== null ? 'Avalanche Diff: ON' : 'Flip 1 Bit (Avalanche Diff)'}
+                    {flippedBits.size > 0
+                      ? `Avalanche Diff: ON (${flippedBits.size} ${flippedBits.size === 1 ? 'bit' : 'bits'})`
+                      : 'Flip 1 Bit (Avalanche Diff)'}
                   </button>
                   <span className="text-slate-400">
-                    Trace <Term id="avalanche">1-bit propagation</Term>
+                    Toggle any bits to trace <Term id="avalanche">avalanche propagation</Term>
                   </span>
                 </div>
-
-                {flipBit !== null && totalInputBits > 0 && (
-                  <div className="flex items-center gap-1.5 font-mono text-xs">
-                    <button
-                      type="button"
-                      title="Previous bit (or press ←)"
-                      onClick={() => stepFlipBit(-1)}
-                      className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-300 hover:border-slate-500 hover:text-white"
-                    >
-                      ◀
-                    </button>
-                    <label className="inline-flex items-center gap-1 text-rose-200">
-                      <span>Bit #</span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={totalInputBits - 1}
-                        value={flipBit}
-                        onChange={(e) => {
-                          const parsed = Number.parseInt(e.target.value, 10);
-                          if (!Number.isNaN(parsed)) {
-                            setFlipBit(Math.min(totalInputBits - 1, Math.max(0, parsed)));
-                          }
-                        }}
-                        className="w-14 rounded border border-rose-500/40 bg-slate-950 px-1.5 py-0.5 text-center font-mono text-xs text-rose-100 outline-none focus:border-rose-400"
-                      />
-                      <span className="text-[10.5px] text-slate-400">/ {totalInputBits - 1}</span>
-                    </label>
-                    <button
-                      type="button"
-                      title="Next bit (or press →)"
-                      onClick={() => stepFlipBit(1)}
-                      className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-300 hover:border-slate-500 hover:text-white"
-                    >
-                      ▶
-                    </button>
-                  </div>
-                )}
               </div>
 
-              {inputBytes.length > 0 && (
-                <div className="mt-2.5 space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
-                    <span>
-                      Click any bit below to invert it{' '}
-                      {flipBit !== null ? '(or use ← / → keys when focused here)' : ''}:
-                    </span>
-
-                    {totalBytePages > 1 && (
-                      <div className="flex items-center gap-1.5 font-mono text-[11px]">
-                        <button
-                          type="button"
-                          disabled={bytePage === 0}
-                          onClick={() => setBytePage((p) => Math.max(0, p - 1))}
-                          className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-200 transition hover:border-indigo-400 disabled:cursor-not-allowed disabled:opacity-35"
-                        >
-                          ◀ Prev {BYTES_PER_BIT_PAGE}B
-                        </button>
-                        <span className="text-slate-300">
-                          B{pageByteStart}–B{pageByteEnd - 1}{' '}
-                          <span className="text-slate-500">of {inputBytes.length}B</span>
-                        </span>
-                        <button
-                          type="button"
-                          disabled={bytePage >= totalBytePages - 1}
-                          onClick={() => setBytePage((p) => Math.min(totalBytePages - 1, p + 1))}
-                          className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-200 transition hover:border-indigo-400 disabled:cursor-not-allowed disabled:opacity-35"
-                        >
-                          Next {BYTES_PER_BIT_PAGE}B ▶
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap gap-1.5 pt-0.5">
-                    {Array.from({ length: pageByteEnd - pageByteStart }, (_, offset) => {
-                      const byteIdx = pageByteStart + offset;
-                      const b = inputBytes[byteIdx];
-                      const bits = byteToBits8(b);
-                      const ascii = printableAscii(b);
-                      return (
-                        <div
-                          key={byteIdx}
-                          className="rounded-lg border border-slate-800 bg-slate-900/90 px-1.5 py-1"
-                        >
-                          <div className="mb-1 flex items-center justify-between gap-1 font-mono text-[10px] text-slate-400">
-                            <span>
-                              B{byteIdx} · {formatByteHex(b)}
-                            </span>
-                            {ascii && <span className="text-sky-300">'{ascii}'</span>}
-                          </div>
-                          <div className="flex gap-0.5">
-                            {bits.map((bitVal, bitOffset) => {
-                              const globalBit = byteIdx * 8 + bitOffset;
-                              const isFlipped = flipBit === globalBit;
-                              return (
-                                <button
-                                  key={bitOffset}
-                                  type="button"
-                                  title={`Flip bit #${globalBit} (byte ${byteIdx}, bit ${7 - bitOffset})`}
-                                  onClick={() =>
-                                    setFlipBit((prev) => (prev === globalBit ? null : globalBit))
-                                  }
-                                  className={`h-5 w-4 rounded font-mono text-[10px] font-semibold transition ${
-                                    isFlipped
-                                      ? 'bg-rose-500 text-white shadow-[0_0_8px_rgba(244,63,94,0.8)]'
-                                      : bitVal === 1
-                                        ? 'bg-slate-800 text-sky-200 hover:bg-slate-700'
-                                        : 'bg-slate-950 text-slate-500 hover:bg-slate-800 hover:text-slate-300'
-                                  }`}
-                                >
-                                  {isFlipped ? 1 - bitVal : bitVal}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
+              <BitFlipGrid
+                bytes={inputBytes}
+                flippedBits={flippedBits}
+                onToggleBit={toggleBit}
+                onClearFlips={() => setFlippedBits(new Set())}
+                onStepSingleBit={stepSingleBit}
+                label="Input Bits (click any bit to toggle)"
+              />
             </div>
           </div>
 
           {/* Right: Live Output Digest */}
           <div className="flex flex-col rounded-xl border border-slate-800 bg-slate-950/90 p-4 lg:col-span-6">
             <div className="space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
-                  SHA-256 Digest (256 bits / 32 bytes)
-                </span>
-                <button
-                  type="button"
-                  onClick={copyDigest}
-                  className="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 font-mono text-xs text-slate-200 hover:border-slate-500 hover:text-white"
-                >
-                  {copiedDigest ? 'Copied!' : 'Copy Hex'}
-                </button>
-              </div>
-
-              <div className="rounded-lg border border-slate-800/90 bg-slate-900/70 p-3 font-mono text-sm leading-relaxed break-all text-emerald-300">
-                {traceA.digest_words.map((w, i) => (
-                  <span key={i} className="mr-2 inline-block">
-                    {formatHex32(w)}
+              <ByteDiffGrid
+                bytesA={traceA.digest_bytes}
+                bytesB={traceB?.digest_bytes ?? null}
+                defaultDisplay="b"
+                columns={8}
+                getCellRole={() => 'emerald'}
+                label={
+                  <span className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
+                    SHA-256 Digest (32 bytes / 256 bits)
                   </span>
-                ))}
-              </div>
+                }
+                headerRight={
+                  <button
+                    type="button"
+                    onClick={copyDigest}
+                    className="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-0.5 font-mono text-xs text-slate-200 hover:border-slate-500 hover:text-white"
+                  >
+                    {copiedDigest ? 'Copied!' : 'Copy Hex'}
+                  </button>
+                }
+              />
+
+              {!traceB && (
+                <div className="rounded-lg border border-slate-800/90 bg-slate-900/70 p-2.5 font-mono text-xs leading-relaxed break-all text-emerald-300">
+                  {traceA.digest_words.map((w, i) => (
+                    <span key={i} className="mr-2 inline-block">
+                      {formatHex32(w)}
+                    </span>
+                  ))}
+                </div>
+              )}
 
               {traceB && digestDiffBits !== null && (
-                <div className="space-y-2 rounded-lg border border-rose-500/40 bg-rose-950/20 p-3">
+                <div className="space-y-1.5 rounded-lg border border-amber-500/35 bg-amber-950/15 p-3">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="font-medium text-rose-200">
-                      Modified Digest (Bit #{flipBit} inverted)
+                    <span className="font-medium text-amber-200">
+                      Avalanche Ratio ({flippedBits.size}{' '}
+                      {flippedBits.size === 1 ? 'input bit' : 'input bits'} inverted)
                     </span>
-                    <span className="font-mono font-semibold text-rose-200">
-                      {digestDiffBits} / 256 bits changed (
-                      {((digestDiffBits / 256) * 100).toFixed(1)}%)
+                    <span className="font-mono font-semibold text-amber-200">
+                      {digestDiffBits} / 256 bits ({((digestDiffBits / 256) * 100).toFixed(1)}%)
                     </span>
                   </div>
 
-                  <div className="font-mono text-sm leading-relaxed break-all">
-                    {traceB.digest_words.map((wB, wordIdx) => {
-                      const hexA = formatHex32(traceA.digest_words[wordIdx]);
-                      const hexB = formatHex32(wB);
-                      return (
-                        <span key={wordIdx} className="mr-2 inline-block">
-                          {Array.from({ length: 8 }, (_, n) => (
-                            <span
-                              key={n}
-                              className={
-                                hexA[n] !== hexB[n]
-                                  ? 'rounded bg-rose-500/30 px-0.5 font-bold text-rose-200'
-                                  : 'text-slate-500'
-                              }
-                            >
-                              {hexB[n]}
-                            </span>
-                          ))}
-                        </span>
-                      );
-                    })}
+                  <div className="relative h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                    <div
+                      className="h-full rounded-full bg-amber-400 transition-all duration-200"
+                      style={{ width: `${(digestDiffBits / 256) * 100}%` }}
+                    />
+                    <div
+                      title="Ideal 50% avalanche target (128 / 256 bits)"
+                      className="absolute top-0 bottom-0 left-1/2 w-0.5 bg-white/80"
+                    />
                   </div>
-
-                  <div className="space-y-1 pt-0.5">
-                    <div className="relative h-2 w-full overflow-hidden rounded-full bg-slate-800">
-                      <div
-                        className="h-full rounded-full bg-rose-500 transition-all duration-200"
-                        style={{ width: `${(digestDiffBits / 256) * 100}%` }}
-                      />
-                      <div
-                        title="Ideal 50% avalanche target (128 / 256 bits)"
-                        className="absolute top-0 bottom-0 left-1/2 w-0.5 bg-white/80"
-                      />
-                    </div>
-                    <div className="flex justify-between font-mono text-[10px] text-slate-400">
-                      <span>0 bits</span>
-                      <span className="text-slate-300">Ideal avalanche: 128 bits (50%)</span>
-                      <span>256 bits</span>
-                    </div>
+                  <div className="flex justify-between font-mono text-[10px] text-slate-400">
+                    <span>0 bits</span>
+                    <span className="text-slate-300">Ideal avalanche: 128 bits (50%)</span>
+                    <span>256 bits</span>
                   </div>
                 </div>
               )}
@@ -754,7 +625,7 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
           setIsPlaying(false);
           setSelectedBlock(idx);
         }}
-        flippedByteIndex={flippedByteIndex}
+        flippedBlockIndices={flippedBlockIndices}
         pulseHandoff={pulseHandoff}
       />
 
@@ -821,7 +692,10 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
                   const localIdx = wordIdx * 4 + bOffset;
                   const globalIdx = paddingStartOffset + localIdx;
                   const byteVal = blockA.block_bytes[localIdx];
-                  const isFlippedByte = flippedByteIndex === globalIdx;
+                  const byteValB = blockB ? blockB.block_bytes[localIdx] : byteVal;
+                  const xorByte = (byteVal ^ byteValB) & 0xff;
+                  const xorBits = byteToBits8(xorByte);
+                  const changedBitCount = popcount32(xorByte);
 
                   let roleClass = 'border-slate-800 bg-slate-900/70 text-slate-500';
                   let roleLabel = 'Zero padding (0x00)';
@@ -838,9 +712,9 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
                     roleLabel = `64-bit big-endian total length (${traceA.padding.message_bit_len} bits)`;
                   }
 
-                  if (isFlippedByte) {
-                    roleClass =
-                      'border-rose-400 bg-rose-500/35 font-bold text-white shadow-[0_0_8px_rgba(244,63,94,0.65)]';
+                  if (changedBitCount > 0) {
+                    roleClass = 'border-amber-400/70 bg-slate-900/95 font-semibold text-amber-100';
+                    roleLabel = `${roleLabel} · Trace B: 0x${formatByteHex(byteValB)} (Δ ${changedBitCount}/8 bits)`;
                   }
 
                   const ascii = globalIdx < msgLen ? printableAscii(byteVal) : null;
@@ -849,12 +723,25 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
                     <div
                       key={bOffset}
                       title={roleLabel}
-                      className={`flex flex-col items-center rounded border py-1 font-mono text-[11px] ${roleClass}`}
+                      className={`flex flex-col items-center overflow-hidden rounded border font-mono text-[11px] ${roleClass}`}
                     >
-                      <span>{formatByteHex(byteVal)}</span>
+                      <span className="pt-0.5">{formatByteHex(byteVal)}</span>
                       <span className="h-3 text-[9px] text-slate-400">
                         {ascii ?? (globalIdx === msgLen ? '10*' : '')}
                       </span>
+                      {blockB && (
+                        <span
+                          aria-hidden="true"
+                          className="mt-0.5 flex h-[3px] w-full gap-px bg-slate-950/90 px-[1px]"
+                        >
+                          {xorBits.map((bit, bIdx) => (
+                            <span
+                              key={bIdx}
+                              className={`flex-1 ${bit === 1 ? 'bg-amber-400' : 'bg-slate-800/70'}`}
+                            />
+                          ))}
+                        </span>
+                      )}
                     </div>
                   );
                 })}
@@ -984,7 +871,7 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
                     {roleTag ? (
                       <span className="font-semibold">{roleTag}</span>
                     ) : diffBits > 0 ? (
-                      <span className="rounded bg-rose-500/30 px-1 text-[9px] font-bold text-rose-200">
+                      <span className="rounded bg-amber-500/25 px-1 text-[9px] font-bold text-amber-200">
                         Δ{diffBits}
                       </span>
                     ) : isActiveInRound ? (
@@ -996,6 +883,16 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
                     )}
                   </div>
                   <div className="mt-0.5 text-xs tracking-tight">{formatHex32(item.word)}</div>
+                  {altWord !== undefined && (
+                    <div aria-hidden="true" className="mt-1 flex h-[3px] w-full gap-[0.5px]">
+                      {wordToBits32(xorU32(item.word, altWord)).map((bit, bitIdx) => (
+                        <span
+                          key={bitIdx}
+                          className={`flex-1 ${bit === 1 ? 'bg-amber-400' : 'bg-slate-800/80'}`}
+                        />
+                      ))}
+                    </div>
+                  )}
                 </button>
               );
             })}
@@ -1332,10 +1229,10 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
             {roundAvalancheCounts && (
               <div className="mb-2 space-y-1">
                 <div className="flex items-center justify-between text-[11px]">
-                  <span className="text-rose-200">
+                  <span className="text-amber-200">
                     State Avalanche Curve (differing bits across registers a..h after each round)
                   </span>
-                  <span className="font-mono text-rose-300">
+                  <span className="font-mono text-amber-300">
                     Round {selectedRound}: {roundAvalancheCounts[selectedRound]} / 256 bits differ
                   </span>
                 </div>
@@ -1360,7 +1257,7 @@ export function Sha256View({ params, onUpdateParams }: Sha256ViewProps) {
                             isCurrent
                               ? 'bg-white shadow-[0_0_6px_rgba(255,255,255,0.9)]'
                               : count > 0
-                                ? 'bg-rose-500/80 hover:bg-rose-400'
+                                ? 'bg-amber-400/80 hover:bg-amber-300'
                                 : 'bg-slate-800 hover:bg-slate-600'
                           }`}
                         />

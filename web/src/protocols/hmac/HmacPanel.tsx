@@ -1,19 +1,25 @@
 import { useEffect, useMemo, useState } from 'react';
+import { AvalancheFlowBar, type AvalancheStageStat } from '../../components/ui/AvalancheFlowBar';
 import { BitFlipGrid } from '../../components/ui/BitFlipGrid';
+import { ByteDiffGrid, type ByteCellRole } from '../../components/ui/ByteDiffGrid';
 import { ExplainPanel } from '../../components/ui/ExplainPanel';
 import { ProtocolBlueprint, type BlueprintStep } from '../../components/ui/ProtocolBlueprint';
 import { SubBlockCard } from '../../components/ui/SubBlockCard';
 import { Term } from '../../components/ui/Term';
 import {
+  applyBitFlips,
   byteToBits8,
   bytesToHex,
+  clampFlipsToLength,
+  computeDiffBitSet,
   countDiffBitsBytes,
   formatByteHex,
+  parseFlipsParams,
+  serializeFlipsParams,
 } from '../../lib/bits';
 import {
   computeHmacSha256Trace,
   decodeHexBytes,
-  flipBitInBytes,
   type HmacSha256Trace,
 } from '../../lib/wasm';
 import type { DrillDownTarget } from '../../navigation/contextStack';
@@ -66,7 +72,7 @@ const HMAC_BLUEPRINT_STEPS: BlueprintStep[] = [
     badge: 'Stage 4',
     title: 'Outer Hash Pass & Tag',
     io: 'SHA-256((K′ ⊕ opad) ‖ Hᵢₙ) → MAC',
-    summary: 'Wraps Hᵢₙ inside a second keyed SHA-256 pass to defeat Merkle–Damgård length extension.',
+    summary: 'Nests Hᵢₙ inside a second keyed SHA-256 pass to defeat Merkle–Damgård length extension.',
     accent: 'emerald',
   },
 ];
@@ -88,11 +94,6 @@ function initialBytes(mode: InputMode, utf8: string, hex: string): Uint8Array {
     out[i] = Number.parseInt(cleaned.slice(i * 2, i * 2 + 2), 16);
   }
   return out;
-}
-
-function diffPercent(changedBits: number, totalBits: number): string {
-  if (totalBits === 0) return '0.0%';
-  return `${((changedBits / totalBits) * 100).toFixed(1)}%`;
 }
 
 export function HmacPanel({ params, onUpdateParams, onDrillDown }: HmacPanelProps) {
@@ -123,11 +124,7 @@ export function HmacPanel({ params, onUpdateParams, onDrillDown }: HmacPanelProp
   const [flipTarget, setFlipTarget] = useState<FlipTarget>(() =>
     params.flipTarget === 'key' ? 'key' : 'msg',
   );
-  const [flipBit, setFlipBit] = useState<number | null>(() => {
-    if (params.flip === undefined) return null;
-    const parsed = Number.parseInt(params.flip, 10);
-    return Number.isNaN(parsed) || parsed < 0 ? null : parsed;
-  });
+  const [flippedBits, setFlippedBits] = useState<Set<number>>(() => parseFlipsParams(params));
 
   const [selectedPadByte, setSelectedPadByte] = useState<number>(0);
   const [copiedMac, setCopiedMac] = useState(false);
@@ -187,14 +184,15 @@ export function HmacPanel({ params, onUpdateParams, onDrillDown }: HmacPanelProp
     };
   }, [msgMode, msgUtf8, msgHex]);
 
-  // Clamp flipBit when active target buffer shrinks
+  // Clamp flippedBits when active target buffer shrinks
   const flipBuffer = flipTarget === 'key' ? keyBytes : msgBytes;
   useEffect(() => {
-    const maxBits = flipBuffer.length * 8;
-    if (flipBit !== null && (maxBits === 0 || flipBit >= maxBits)) {
-      setFlipBit(null);
-    }
-  }, [flipBuffer.length, flipBit]);
+    setFlippedBits((prev) => {
+      if (prev.size === 0) return prev;
+      const clamped = clampFlipsToLength(prev, flipBuffer.length);
+      return clamped.size === prev.size ? prev : clamped;
+    });
+  }, [flipBuffer.length]);
 
   // Compute Trace A and optional differential Trace B
   useEffect(() => {
@@ -205,8 +203,9 @@ export function HmacPanel({ params, onUpdateParams, onDrillDown }: HmacPanelProp
       setTraceA(primary);
 
       const targetBytes = flipTarget === 'key' ? keyBytes : msgBytes;
-      if (flipBit !== null && flipBit < targetBytes.length * 8) {
-        const mutated = await flipBitInBytes(targetBytes, flipBit);
+      const validFlips = clampFlipsToLength(flippedBits, targetBytes.length);
+      if (validFlips.size > 0) {
+        const mutated = applyBitFlips(targetBytes, validFlips);
         const secondary =
           flipTarget === 'key'
             ? await computeHmacSha256Trace(mutated, msgBytes)
@@ -218,15 +217,16 @@ export function HmacPanel({ params, onUpdateParams, onDrillDown }: HmacPanelProp
       }
     }
     run().catch(() => {
-      // WASM error is surfaced globally in App header
+      // WASM error surfaced globally in App header
     });
     return () => {
       active = false;
     };
-  }, [keyBytes, msgBytes, flipTarget, flipBit]);
+  }, [keyBytes, msgBytes, flipTarget, flippedBits]);
 
   // Sync URL state for deep-linking & drill-down return preservation
   useEffect(() => {
+    const serialized = serializeFlipsParams(flippedBits, flipBuffer.length);
     onUpdateParams({
       tab: 'hmac',
       keyMode,
@@ -235,10 +235,42 @@ export function HmacPanel({ params, onUpdateParams, onDrillDown }: HmacPanelProp
       msgMode,
       msg: msgMode === 'utf8' ? msgUtf8 : null,
       msgHex: msgMode === 'hex' ? msgHex : null,
-      flipTarget: flipBit !== null ? flipTarget : null,
-      flip: flipBit !== null ? String(flipBit) : null,
+      flipTarget: flippedBits.size > 0 ? flipTarget : null,
+      flips: serialized.flips,
+      diffHex: serialized.diffHex,
+      flip: null,
     });
-  }, [keyMode, keyUtf8, keyHex, msgMode, msgUtf8, msgHex, flipTarget, flipBit, onUpdateParams]);
+  }, [
+    keyMode,
+    keyUtf8,
+    keyHex,
+    msgMode,
+    msgUtf8,
+    msgHex,
+    flipTarget,
+    flippedBits,
+    flipBuffer.length,
+    onUpdateParams,
+  ]);
+
+  const toggleBit = (bitIdx: number) => {
+    setFlippedBits((prev) => {
+      const next = new Set(prev);
+      if (next.has(bitIdx)) next.delete(bitIdx);
+      else next.add(bitIdx);
+      return next;
+    });
+  };
+
+  const stepSingleBit = (delta: number) => {
+    const totalBits = flipBuffer.length * 8;
+    if (totalBits === 0) return;
+    setFlippedBits((prev) => {
+      if (prev.size !== 1) return prev;
+      const [only] = Array.from(prev);
+      return new Set([(only + delta + totalBits) % totalBits]);
+    });
+  };
 
   const applyPreset = (preset: HmacPreset) => {
     setKeyMode(preset.keyMode);
@@ -255,7 +287,7 @@ export function HmacPanel({ params, onUpdateParams, onDrillDown }: HmacPanelProp
     } else {
       setMsgHex(preset.msgValue);
     }
-    setFlipBit(null);
+    setFlippedBits(new Set());
   };
 
   const switchKeyMode = (next: InputMode) => {
@@ -285,25 +317,91 @@ export function HmacPanel({ params, onUpdateParams, onDrillDown }: HmacPanelProp
     setTimeout(() => setCopiedMac(false), 1500);
   };
 
-  const diffStats = useMemo(() => {
+  const propagationStages = useMemo<AvalancheStageStat[] | null>(() => {
     if (!traceA || !traceB) return null;
-    return {
-      kPrimeBits: countDiffBitsBytes(
-        traceA.key_step.normalized_key_bytes,
-        traceB.key_step.normalized_key_bytes,
-      ),
-      ipadBits: countDiffBitsBytes(traceA.ipad_key_bytes, traceB.ipad_key_bytes),
-      opadBits: countDiffBitsBytes(traceA.opad_key_bytes, traceB.opad_key_bytes),
-      innerBits: countDiffBitsBytes(traceA.inner_hash_bytes, traceB.inner_hash_bytes),
-      macBits: countDiffBitsBytes(traceA.mac_bytes, traceB.mac_bytes),
-    };
-  }, [traceA, traceB]);
+    const inputChanged = flippedBits.size;
+    const inputTotal = flipBuffer.length * 8;
+    const kPrimeDiff = countDiffBitsBytes(
+      traceA.key_step.normalized_key_bytes,
+      traceB.key_step.normalized_key_bytes,
+    );
+    const padsDiff =
+      countDiffBitsBytes(traceA.ipad_key_bytes, traceB.ipad_key_bytes) +
+      countDiffBitsBytes(traceA.opad_key_bytes, traceB.opad_key_bytes);
+    const innerDiff = countDiffBitsBytes(traceA.inner_hash_bytes, traceB.inner_hash_bytes);
+    const macDiff = countDiffBitsBytes(traceA.mac_bytes, traceB.mac_bytes);
 
-  const drillIntoSha256 = (contextLabel: string, hexInput: string) => {
+    return [
+      {
+        id: 'input',
+        label: `Input (${flipTarget === 'key' ? 'Key K' : 'Msg m'})`,
+        sublabel: `${inputChanged} bit${inputChanged === 1 ? '' : 's'} inverted`,
+        changedBits: inputChanged,
+        totalBits: Math.max(1, inputTotal),
+      },
+      {
+        id: 'kprime',
+        label: 'Stage 1: K′',
+        sublabel: traceA.key_step.was_hashed ? 'SHA-256(K) + pad' : 'Direct K + pad',
+        changedBits: kPrimeDiff,
+        totalBits: 512,
+        stageAnchor: 'hmac-stage-1',
+      },
+      {
+        id: 'pads',
+        label: 'Stage 2: Pads',
+        sublabel: 'K_ipad + K_opad',
+        changedBits: padsDiff,
+        totalBits: 1024,
+        stageAnchor: 'hmac-stage-2',
+      },
+      {
+        id: 'inner',
+        label: 'Stage 3: H_in',
+        sublabel: 'Inner SHA-256',
+        changedBits: innerDiff,
+        totalBits: 256,
+        stageAnchor: 'hmac-stage-3',
+      },
+      {
+        id: 'outer',
+        label: 'Stage 4: MAC',
+        sublabel: 'Outer SHA-256',
+        changedBits: macDiff,
+        totalBits: 256,
+        stageAnchor: 'hmac-stage-4',
+      },
+    ];
+  }, [traceA, traceB, flippedBits.size, flipBuffer.length, flipTarget]);
+
+  const drillIntoSha256 = (
+    contextLabel: string,
+    bytesA: readonly number[],
+    bytesB?: readonly number[] | null,
+  ) => {
+    const drillParams: Record<string, string> = {
+      mode: 'hex',
+      hex: bytesToHex(bytesA),
+    };
+    if (bytesB && bytesB.length === bytesA.length) {
+      const diffSet = computeDiffBitSet(bytesA, bytesB);
+      if (diffSet.size > 0) {
+        const serialized = serializeFlipsParams(diffSet, bytesA.length);
+        if (serialized.flips) drillParams.flips = serialized.flips;
+        if (serialized.diffHex) drillParams.diffHex = serialized.diffHex;
+        let minBit = Number.POSITIVE_INFINITY;
+        for (const bit of diffSet) {
+          if (bit < minBit) minBit = bit;
+        }
+        if (Number.isFinite(minBit)) {
+          drillParams.block = String(Math.floor(Math.floor(minBit / 8) / 64));
+        }
+      }
+    }
     onDrillDown({
       protocolId: 'sha256',
       contextLabel,
-      params: { mode: 'hex', hex: hexInput },
+      params: drillParams,
     });
   };
 
@@ -316,10 +414,31 @@ export function HmacPanel({ params, onUpdateParams, onDrillDown }: HmacPanelProp
   const ipadResultBits = byteToBits8(ipadResultByte);
   const opadResultBits = byteToBits8(opadResultByte);
 
-  const naivePrefixInputHex = useMemo(
-    () => bytesToHex(keyBytes) + bytesToHex(msgBytes),
-    [keyBytes, msgBytes],
-  );
+  const naiveBytesA = useMemo(() => {
+    const out = new Uint8Array(keyBytes.length + msgBytes.length);
+    out.set(keyBytes, 0);
+    out.set(msgBytes, keyBytes.length);
+    return Array.from(out);
+  }, [keyBytes, msgBytes]);
+
+  const naiveBytesB = useMemo(() => {
+    if (!traceB) return null;
+    const out = new Uint8Array(
+      traceB.key_step.original_key_bytes.length + traceB.message_bytes.length,
+    );
+    out.set(traceB.key_step.original_key_bytes, 0);
+    out.set(traceB.message_bytes, traceB.key_step.original_key_bytes.length);
+    return Array.from(out);
+  }, [traceB]);
+
+  const innerDiffCount =
+    traceA && traceB ? countDiffBitsBytes(traceA.inner_input_bytes, traceB.inner_input_bytes) : 0;
+  const outerDiffCount =
+    traceA && traceB ? countDiffBitsBytes(traceA.outer_input_bytes, traceB.outer_input_bytes) : 0;
+  const keyHashDiffCount =
+    traceA && traceB
+      ? countDiffBitsBytes(traceA.key_step.original_key_bytes, traceB.key_step.original_key_bytes)
+      : 0;
 
   return (
     <div className="space-y-6">
@@ -331,15 +450,14 @@ export function HmacPanel({ params, onUpdateParams, onDrillDown }: HmacPanelProp
 
       {/* Live Reactive Calculator */}
       <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/60 p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-semibold text-white">Live HMAC-SHA256 Calculator</h3>
-            <p className="text-xs text-slate-400">
-              Edit secret key <code className="font-mono text-sky-300">K</code> or message{' '}
-              <code className="font-mono text-indigo-300">m</code>, load an official RFC 4231
-              vector, or flip a single bit to watch diffusion across both SHA-256 passes.
-            </p>
-          </div>
+        <div>
+          <h3 className="text-sm font-semibold text-white">Live HMAC-SHA256 Calculator</h3>
+          <p className="text-xs text-slate-400">
+            Edit secret key <code className="font-mono text-sky-300">K</code> or message{' '}
+            <code className="font-mono text-indigo-300">m</code>, load an official RFC 4231 vector,
+            or toggle one or more bits below — active bit differences propagate straight through
+            drill-down into <code className="font-mono">1.1 SHA-256</code>.
+          </p>
         </div>
 
         {/* Presets */}
@@ -478,57 +596,50 @@ export function HmacPanel({ params, onUpdateParams, onDrillDown }: HmacPanelProp
           </div>
         </div>
 
-        {/* Live Output Strip */}
+        {/* Live Output Strip (ByteDiffGrid with 8-bit micro-bars) */}
         {traceA && (
-          <div className="rounded-xl border border-emerald-500/35 bg-emerald-950/20 p-4 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-semibold text-emerald-200">
-                  HMAC-SHA256 Authentication Tag (256 bits)
+          <div className="rounded-xl border border-emerald-500/35 bg-emerald-950/15 p-4 space-y-2.5">
+            <ByteDiffGrid
+              bytesA={traceA.mac_bytes}
+              bytesB={traceB?.mac_bytes ?? null}
+              defaultDisplay="b"
+              label={
+                <span className="text-emerald-200">
+                  HMAC-SHA256 Authentication Tag (32 bytes / 256 bits)
                 </span>
-                {diffStats && (
-                  <span className="rounded-full border border-amber-400/50 bg-amber-500/15 px-2 py-0.5 font-mono text-[10.5px] text-amber-200">
-                    Δ {diffStats.macBits} / 256 bits ({diffPercent(diffStats.macBits, 256)})
-                  </span>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={copyMac}
-                className="rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 font-mono text-[11px] text-emerald-100 transition hover:bg-emerald-500/30"
-              >
-                {copiedMac ? 'Copied!' : 'Copy Hex'}
-              </button>
-            </div>
-            <div className="font-mono text-sm tracking-wide break-all text-emerald-300">
-              {formatHexGrouped(traceA.mac_hex)}
-            </div>
-            {traceB && (
-              <div className="space-y-1 border-t border-emerald-500/20 pt-2">
-                <div className="font-mono text-[10.5px] text-amber-200">
-                  Trace B (1 bit flipped in {flipTarget === 'key' ? 'Key K' : 'Message m'}):
-                </div>
-                <div className="font-mono text-xs break-all text-amber-300">
-                  {formatHexGrouped(traceB.mac_hex)}
-                </div>
+              }
+              getCellRole={() => 'emerald'}
+              headerRight={
+                <button
+                  type="button"
+                  onClick={copyMac}
+                  className="rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[11px] text-emerald-100 transition hover:bg-emerald-500/30"
+                >
+                  {copiedMac ? 'Copied!' : 'Copy Hex'}
+                </button>
+              }
+            />
+            {!traceB && (
+              <div className="font-mono text-[11.5px] break-all text-emerald-300/90">
+                {formatHexGrouped(traceA.mac_hex)}
               </div>
             )}
           </div>
         )}
 
-        {/* Differential 1-Bit Avalanche Selector */}
+        {/* Differential Multi-Bit Avalanche Selector */}
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-slate-300">
-              <strong>Differential <Term id="avalanche">Avalanche</Term> Mode:</strong> Click any bit
-              below to run <code className="font-mono">Trace A ⊕ Trace B</code>
+              <strong>Differential <Term id="avalanche">Avalanche</Term> Mode:</strong> Click one or
+              more bits below to compare <code className="font-mono">Trace A ⊕ Trace B</code>
             </span>
             <div className="inline-flex rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-[11px]">
               <button
                 type="button"
                 onClick={() => {
                   setFlipTarget('msg');
-                  setFlipBit(null);
+                  setFlippedBits(new Set());
                 }}
                 className={`rounded-md px-2.5 py-1 font-medium transition ${
                   flipTarget === 'msg'
@@ -542,7 +653,7 @@ export function HmacPanel({ params, onUpdateParams, onDrillDown }: HmacPanelProp
                 type="button"
                 onClick={() => {
                   setFlipTarget('key');
-                  setFlipBit(null);
+                  setFlippedBits(new Set());
                 }}
                 className={`rounded-md px-2.5 py-1 font-medium transition ${
                   flipTarget === 'key'
@@ -557,12 +668,17 @@ export function HmacPanel({ params, onUpdateParams, onDrillDown }: HmacPanelProp
 
           <BitFlipGrid
             bytes={flipBuffer}
-            flipBit={flipBit}
-            onFlipBit={setFlipBit}
+            flippedBits={flippedBits}
+            onToggleBit={toggleBit}
+            onClearFlips={() => setFlippedBits(new Set())}
+            onStepSingleBit={stepSingleBit}
             label={flipTarget === 'key' ? 'Secret Key K Bits' : 'Message m Bits'}
           />
         </div>
       </section>
+
+      {/* Differential Propagation Tracker (visible whenever any bit is flipped) */}
+      {propagationStages && <AvalancheFlowBar stages={propagationStages} />}
 
       {traceA && (
         <>
@@ -580,11 +696,6 @@ export function HmacPanel({ params, onUpdateParams, onDrillDown }: HmacPanelProp
                   Key Normalization (<code className="font-mono text-sky-300">K → K′</code>)
                 </h3>
               </div>
-              {diffStats && (
-                <span className="rounded-full border border-amber-400/40 bg-amber-500/15 px-2.5 py-0.5 font-mono text-[11px] text-amber-200">
-                  K′ diff: {diffStats.kPrimeBits} / 512 bits
-                </span>
-              )}
             </div>
 
             {/* Active Branch Decision Banner */}
@@ -637,7 +748,7 @@ export function HmacPanel({ params, onUpdateParams, onDrillDown }: HmacPanelProp
             </div>
 
             {/* Embedded Key-Hash SHA-256 Sub-Block when |K| > 64 */}
-            {traceA.key_step.was_hashed && traceA.key_step.hashed_key_hex && (
+            {traceA.key_step.was_hashed && traceA.key_step.hashed_key_bytes && (
               <SubBlockCard
                 protocolCode="1.1"
                 protocolName="SHA-256"
@@ -648,67 +759,61 @@ export function HmacPanel({ params, onUpdateParams, onDrillDown }: HmacPanelProp
                     SHA-256(K<sub>{traceA.key_step.original_key_len} B</sub>) → 32-byte digest
                   </>
                 }
-                actionLabel="Inspect Key Hash in SHA-256"
+                actionLabel={
+                  keyHashDiffCount > 0
+                    ? `Inspect Key Hash in SHA-256 (Δ ${keyHashDiffCount} b)`
+                    : 'Inspect Key Hash in SHA-256'
+                }
                 onInspect={() =>
                   drillIntoSha256(
                     `HMAC Key Hash: SHA-256(K, ${traceA.key_step.original_key_len} B)`,
-                    traceA.key_step.original_key_hex,
+                    traceA.key_step.original_key_bytes,
+                    traceB?.key_step.original_key_bytes ?? null,
                   )
                 }
               >
-                <div className="rounded-lg border border-violet-500/30 bg-slate-950/70 px-3 py-2 font-mono text-xs break-all text-violet-200">
-                  {formatHexGrouped(traceA.key_step.hashed_key_hex)}
-                </div>
+                <ByteDiffGrid
+                  bytesA={traceA.key_step.hashed_key_bytes}
+                  bytesB={traceB?.key_step.hashed_key_bytes ?? null}
+                  defaultDisplay="b"
+                  getCellRole={() => 'violet'}
+                />
               </SubBlockCard>
             )}
 
-            {/* 64-byte K' Grid */}
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-semibold text-slate-200">
-                  Block-Sized Key <code className="font-mono text-sky-300">K′[0..63]</code> (64 bytes
-                  = 512 bits)
+            {/* 64-byte K' Grid with 8-bit micro-bars */}
+            <ByteDiffGrid
+              bytesA={traceA.key_step.normalized_key_bytes}
+              bytesB={traceB?.key_step.normalized_key_bytes ?? null}
+              defaultDisplay="b"
+              selectedIndex={selectedPadByte}
+              onByteClick={setSelectedPadByte}
+              label={
+                <span>
+                  Block-Sized Key <code className="font-mono text-sky-300">K′[0..63]</code> (64
+                  bytes = 512 bits)
                 </span>
+              }
+              getCellRole={(idx): ByteCellRole => {
+                const keyLen = traceA.key_step.was_hashed ? 32 : traceA.key_step.original_key_len;
+                if (idx >= keyLen) return 'muted';
+                return traceA.key_step.was_hashed ? 'violet' : 'sky';
+              }}
+              headerRight={
                 <div className="flex flex-wrap items-center gap-3 font-mono text-[10.5px]">
                   <span className="inline-flex items-center gap-1 text-sky-300">
                     <span className="h-2.5 w-2.5 rounded-sm bg-sky-500/40 ring-1 ring-sky-400/60" />
-                    {traceA.key_step.was_hashed ? 'SHA-256(K) (32 B)' : `Key bytes (${traceA.key_step.original_key_len} B)`}
+                    {traceA.key_step.was_hashed
+                      ? 'SHA-256(K) (32 B)'
+                      : `Key bytes (${traceA.key_step.original_key_len} B)`}
                   </span>
                   <span className="inline-flex items-center gap-1 text-slate-400">
                     <span className="h-2.5 w-2.5 rounded-sm bg-slate-800 ring-1 ring-slate-600" />
                     0x00 padding ({traceA.key_step.zero_pad_bytes} B)
                   </span>
                 </div>
-              </div>
-
-              <div className="grid grid-cols-8 gap-1 sm:grid-cols-16">
-                {traceA.key_step.normalized_key_bytes.map((byte, idx) => {
-                  const keyLen = traceA.key_step.was_hashed ? 32 : traceA.key_step.original_key_len;
-                  const isPad = idx >= keyLen;
-                  const changed =
-                    traceB !== null && traceB.key_step.normalized_key_bytes[idx] !== byte;
-                  return (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => setSelectedPadByte(idx)}
-                      title={`K'[${idx}] = 0x${formatByteHex(byte)} — click to inspect XOR in Stage 2`}
-                      className={`rounded border px-1 py-1 text-center font-mono text-[11px] transition ${
-                        changed
-                          ? 'border-amber-400 bg-amber-500/25 text-amber-100'
-                          : isPad
-                            ? 'border-slate-800 bg-slate-950/70 text-slate-500 hover:border-slate-600'
-                            : traceA.key_step.was_hashed
-                              ? 'border-violet-500/40 bg-violet-500/15 text-violet-200 hover:border-violet-400'
-                              : 'border-sky-500/40 bg-sky-500/15 text-sky-200 hover:border-sky-400'
-                      }`}
-                    >
-                      {formatByteHex(byte)}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+              }
+            />
 
             <ExplainPanel
               title="Why HMAC normalizes every key to exactly 64 bytes (block size B)"
@@ -752,11 +857,6 @@ export function HmacPanel({ params, onUpdateParams, onDrillDown }: HmacPanelProp
                   <Term id="opad">opad = 0x5c</Term>)
                 </h3>
               </div>
-              {diffStats && (
-                <span className="rounded-full border border-amber-400/40 bg-amber-500/15 px-2.5 py-0.5 font-mono text-[11px] text-amber-200">
-                  Pad diffs: {diffStats.ipadBits} bits (ipad) · {diffStats.opadBits} bits (opad)
-                </span>
-              )}
             </div>
 
             {/* Interactive Single-Byte Bitwise XOR Microscope */}
@@ -888,63 +988,37 @@ export function HmacPanel({ params, onUpdateParams, onDrillDown }: HmacPanelProp
               </div>
             </div>
 
-            {/* Side-by-side 64-byte pad grids */}
+            {/* Side-by-side 64-byte pad grids with 8-bit micro-bars */}
             <div className="grid gap-4 lg:grid-cols-2">
-              <div className="space-y-1.5">
-                <div className="text-xs font-semibold text-indigo-200">
-                  K<sub>ipad</sub> = K′ ⊕ 0x36 (64 B)
-                </div>
-                <div className="grid grid-cols-8 gap-1">
-                  {traceA.ipad_key_bytes.map((byte, idx) => {
-                    const changed = traceB !== null && traceB.ipad_key_bytes[idx] !== byte;
-                    const selected = idx === selectedPadByte;
-                    return (
-                      <button
-                        key={idx}
-                        type="button"
-                        onClick={() => setSelectedPadByte(idx)}
-                        className={`rounded border px-1 py-1 font-mono text-[10.5px] transition ${
-                          selected
-                            ? 'border-white bg-indigo-500/40 text-white ring-1 ring-white/50'
-                            : changed
-                              ? 'border-amber-400 bg-amber-500/25 text-amber-100'
-                              : 'border-indigo-500/30 bg-indigo-950/30 text-indigo-200 hover:border-indigo-400'
-                        }`}
-                      >
-                        {formatByteHex(byte)}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+              <ByteDiffGrid
+                bytesA={traceA.ipad_key_bytes}
+                bytesB={traceB?.ipad_key_bytes ?? null}
+                defaultDisplay="b"
+                columns={8}
+                selectedIndex={selectedPadByte}
+                onByteClick={setSelectedPadByte}
+                getCellRole={() => 'indigo'}
+                label={
+                  <span className="text-indigo-200">
+                    K<sub>ipad</sub> = K′ ⊕ 0x36 (64 B)
+                  </span>
+                }
+              />
 
-              <div className="space-y-1.5">
-                <div className="text-xs font-semibold text-amber-200">
-                  K<sub>opad</sub> = K′ ⊕ 0x5c (64 B)
-                </div>
-                <div className="grid grid-cols-8 gap-1">
-                  {traceA.opad_key_bytes.map((byte, idx) => {
-                    const changed = traceB !== null && traceB.opad_key_bytes[idx] !== byte;
-                    const selected = idx === selectedPadByte;
-                    return (
-                      <button
-                        key={idx}
-                        type="button"
-                        onClick={() => setSelectedPadByte(idx)}
-                        className={`rounded border px-1 py-1 font-mono text-[10.5px] transition ${
-                          selected
-                            ? 'border-white bg-amber-500/40 text-white ring-1 ring-white/50'
-                            : changed
-                              ? 'border-amber-400 bg-amber-500/25 text-amber-100'
-                              : 'border-amber-500/30 bg-amber-950/30 text-amber-200 hover:border-amber-400'
-                        }`}
-                      >
-                        {formatByteHex(byte)}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+              <ByteDiffGrid
+                bytesA={traceA.opad_key_bytes}
+                bytesB={traceB?.opad_key_bytes ?? null}
+                defaultDisplay="b"
+                columns={8}
+                selectedIndex={selectedPadByte}
+                onByteClick={setSelectedPadByte}
+                getCellRole={() => 'sky'}
+                label={
+                  <span className="text-sky-200">
+                    K<sub>opad</sub> = K′ ⊕ 0x5c (64 B)
+                  </span>
+                }
+              />
             </div>
 
             <ExplainPanel
@@ -957,9 +1031,10 @@ export function HmacPanel({ params, onUpdateParams, onDrillDown }: HmacPanelProp
               <p>
                 HMAC’s security proof (Bellare–Canetti–Krawczyk) assumes the inner and outer hash
                 calls use two <strong>independent keys</strong>. Rather than requiring callers to
-                manage two separate secret keys, HMAC derives both from <code className="font-mono">K′</code>{' '}
-                by XORing with fixed constants <code className="font-mono">0x36 = 00110110₂</code>{' '}
-                and <code className="font-mono">0x5c = 01011100₂</code>.
+                manage two separate secret keys, HMAC derives both from{' '}
+                <code className="font-mono">K′</code> by XORing with fixed constants{' '}
+                <code className="font-mono">0x36 = 00110110₂</code> and{' '}
+                <code className="font-mono">0x5c = 01011100₂</code>.
               </p>
               <p>
                 Notice their XOR: <code className="font-mono">0x36 ⊕ 0x5c = 0x6a = 01101010₂</code>,
@@ -989,12 +1064,6 @@ export function HmacPanel({ params, onUpdateParams, onDrillDown }: HmacPanelProp
                   </code>
                 </h3>
               </div>
-              {diffStats && (
-                <span className="rounded-full border border-amber-400/40 bg-amber-500/15 px-2.5 py-0.5 font-mono text-[11px] text-amber-200">
-                  H<sub>in</sub> diff: {diffStats.innerBits} / 256 bits (
-                  {diffPercent(diffStats.innerBits, 256)})
-                </span>
-              )}
             </div>
 
             {/* Segmented Concatenation Preview */}
@@ -1002,7 +1071,15 @@ export function HmacPanel({ params, onUpdateParams, onDrillDown }: HmacPanelProp
               <div className="rounded-xl border border-indigo-500/35 bg-indigo-950/25 p-3 space-y-1">
                 <div className="flex items-center justify-between font-mono text-[11px] text-indigo-200">
                   <span>Block 1: K′ ⊕ ipad</span>
-                  <span>64 B</span>
+                  <span>
+                    64 B
+                    {traceB &&
+                      countDiffBitsBytes(traceA.ipad_key_bytes, traceB.ipad_key_bytes) > 0 && (
+                        <span className="ml-1.5 text-amber-300">
+                          (Δ {countDiffBitsBytes(traceA.ipad_key_bytes, traceB.ipad_key_bytes)} b)
+                        </span>
+                      )}
+                  </span>
                 </div>
                 <div className="font-mono text-[11px] break-all text-slate-300">
                   {traceA.ipad_key_hex.slice(0, 32)}…{traceA.ipad_key_hex.slice(-16)}
@@ -1016,7 +1093,15 @@ export function HmacPanel({ params, onUpdateParams, onDrillDown }: HmacPanelProp
               <div className="rounded-xl border border-sky-500/35 bg-sky-950/25 p-3 space-y-1">
                 <div className="flex items-center justify-between font-mono text-[11px] text-sky-200">
                   <span>Message m</span>
-                  <span>{traceA.message_bytes.length} B</span>
+                  <span>
+                    {traceA.message_bytes.length} B
+                    {traceB &&
+                      countDiffBitsBytes(traceA.message_bytes, traceB.message_bytes) > 0 && (
+                        <span className="ml-1.5 text-amber-300">
+                          (Δ {countDiffBitsBytes(traceA.message_bytes, traceB.message_bytes)} b)
+                        </span>
+                      )}
+                  </span>
                 </div>
                 <div className="font-mono text-[11px] break-all text-slate-300">
                   {traceA.message_hex.length === 0
@@ -1036,31 +1121,35 @@ export function HmacPanel({ params, onUpdateParams, onDrillDown }: HmacPanelProp
               title="Inner Compression & Digest"
               formula={
                 <>
-                  Input: {traceA.inner_input_bytes.length} B ({Math.floor((traceA.inner_input_bytes.length + 9 + 63) / 64)}{' '}
-                  padded 64 B blocks) → 32-byte H<sub>in</sub>
+                  Input: {traceA.inner_input_bytes.length} B (
+                  {Math.floor((traceA.inner_input_bytes.length + 9 + 63) / 64)} padded 64 B blocks)
+                  → 32-byte H<sub>in</sub>
                 </>
               }
-              actionLabel="Inspect Inner SHA-256"
+              actionLabel={
+                innerDiffCount > 0
+                  ? `Inspect Inner SHA-256 (with Δ ${innerDiffCount} b)`
+                  : 'Inspect Inner SHA-256'
+              }
               onInspect={() =>
                 drillIntoSha256(
                   'HMAC Inner: SHA-256((K′ ⊕ ipad) ‖ m)',
-                  traceA.inner_input_hex,
+                  traceA.inner_input_bytes,
+                  traceB?.inner_input_bytes ?? null,
                 )
               }
             >
-              <div className="space-y-1.5">
-                <div className="font-mono text-[11px] text-amber-200">
-                  Output H<sub>in</sub> (32 bytes):
-                </div>
-                <div className="rounded-lg border border-amber-500/30 bg-slate-950/75 px-3 py-2 font-mono text-xs break-all text-amber-200">
-                  {formatHexGrouped(traceA.inner_hash_hex)}
-                </div>
-                {traceB && (
-                  <div className="rounded-lg border border-amber-400/30 bg-amber-950/25 px-3 py-1.5 font-mono text-[11px] break-all text-amber-300">
-                    Trace B: {formatHexGrouped(traceB.inner_hash_hex)}
-                  </div>
-                )}
-              </div>
+              <ByteDiffGrid
+                bytesA={traceA.inner_hash_bytes}
+                bytesB={traceB?.inner_hash_bytes ?? null}
+                defaultDisplay="b"
+                getCellRole={() => 'amber'}
+                label={
+                  <span className="text-amber-200">
+                    Output H<sub>in</sub> (32 bytes)
+                  </span>
+                }
+              />
             </SubBlockCard>
 
             <ExplainPanel
@@ -1103,19 +1192,22 @@ export function HmacPanel({ params, onUpdateParams, onDrillDown }: HmacPanelProp
                   </code>
                 </h3>
               </div>
-              {diffStats && (
-                <span className="rounded-full border border-amber-400/40 bg-amber-500/15 px-2.5 py-0.5 font-mono text-[11px] text-amber-200">
-                  MAC diff: {diffStats.macBits} / 256 bits ({diffPercent(diffStats.macBits, 256)})
-                </span>
-              )}
             </div>
 
             {/* Fixed 96-byte Outer Input Strip */}
             <div className="grid gap-2 md:grid-cols-[1fr_auto_1fr] items-stretch text-xs">
-              <div className="rounded-xl border border-amber-500/35 bg-amber-950/25 p-3 space-y-1">
-                <div className="flex items-center justify-between font-mono text-[11px] text-amber-200">
+              <div className="rounded-xl border border-sky-500/35 bg-sky-950/20 p-3 space-y-1">
+                <div className="flex items-center justify-between font-mono text-[11px] text-sky-200">
                   <span>Block 1: K′ ⊕ opad</span>
-                  <span>64 B</span>
+                  <span>
+                    64 B
+                    {traceB &&
+                      countDiffBitsBytes(traceA.opad_key_bytes, traceB.opad_key_bytes) > 0 && (
+                        <span className="ml-1.5 text-amber-300">
+                          (Δ {countDiffBitsBytes(traceA.opad_key_bytes, traceB.opad_key_bytes)} b)
+                        </span>
+                      )}
+                  </span>
                 </div>
                 <div className="font-mono text-[11px] break-all text-slate-300">
                   {traceA.opad_key_hex.slice(0, 32)}…{traceA.opad_key_hex.slice(-16)}
@@ -1131,7 +1223,15 @@ export function HmacPanel({ params, onUpdateParams, onDrillDown }: HmacPanelProp
                   <span>
                     Block 2 Payload: H<sub>in</sub>
                   </span>
-                  <span>32 B (fixed)</span>
+                  <span>
+                    32 B (fixed)
+                    {traceB &&
+                      countDiffBitsBytes(traceA.inner_hash_bytes, traceB.inner_hash_bytes) > 0 && (
+                        <span className="ml-1.5 text-amber-300">
+                          (Δ {countDiffBitsBytes(traceA.inner_hash_bytes, traceB.inner_hash_bytes)} b)
+                        </span>
+                      )}
+                  </span>
                 </div>
                 <div className="font-mono text-[11px] break-all text-emerald-200">
                   {traceA.inner_hash_hex}
@@ -1146,85 +1246,98 @@ export function HmacPanel({ params, onUpdateParams, onDrillDown }: HmacPanelProp
               accent="emerald"
               title="Outer Compression & Final Tag"
               formula="Input: always 96 B (64 B opad key + 32 B inner hash = 2 SHA-256 blocks) → 32-byte MAC"
-              actionLabel="Inspect Outer SHA-256"
+              actionLabel={
+                outerDiffCount > 0
+                  ? `Inspect Outer SHA-256 (with Δ ${outerDiffCount} b)`
+                  : 'Inspect Outer SHA-256'
+              }
               onInspect={() =>
                 drillIntoSha256(
                   'HMAC Outer: SHA-256((K′ ⊕ opad) ‖ H_in)',
-                  traceA.outer_input_hex,
+                  traceA.outer_input_bytes,
+                  traceB?.outer_input_bytes ?? null,
                 )
               }
             >
-              <div className="space-y-1.5">
-                <div className="font-mono text-[11px] text-emerald-200">
-                  Final HMAC-SHA256 Tag (32 bytes):
-                </div>
-                <div className="rounded-lg border border-emerald-500/30 bg-slate-950/75 px-3 py-2 font-mono text-xs break-all text-emerald-300">
-                  {formatHexGrouped(traceA.mac_hex)}
-                </div>
-              </div>
+              <ByteDiffGrid
+                bytesA={traceA.mac_bytes}
+                bytesB={traceB?.mac_bytes ?? null}
+                defaultDisplay="b"
+                getCellRole={() => 'emerald'}
+                label={<span className="text-emerald-200">Final HMAC-SHA256 Tag (32 bytes)</span>}
+              />
             </SubBlockCard>
 
-            {/* Security Contrast: Naive Prefix MAC vs HMAC */}
+            {/* Security Contrast: Why Two Nested Keyed Passes Are Required */}
             <div className="rounded-xl border border-rose-500/35 bg-rose-950/15 p-4 space-y-2 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <span className="rounded border border-rose-500/40 bg-rose-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-rose-200">
-                    VULNERABLE COMPARISON
+                    WHY TWO NESTED PASSES?
                   </span>
                   <span className="font-semibold text-rose-100">
-                    Naive <code className="font-mono">SHA-256(K ‖ m)</code> vs{' '}
+                    Single-Pass Prefix MACs vs{' '}
                     <Term id="length-extension">Length-Extension Attack</Term>
                   </span>
                 </div>
                 <button
                   type="button"
                   onClick={() =>
-                    drillIntoSha256('Naive Prefix Hash: SHA-256(K ‖ m)', naivePrefixInputHex)
+                    drillIntoSha256(
+                      'Single-Pass Prefix Hash: SHA-256(K ‖ m)',
+                      naiveBytesA,
+                      naiveBytesB,
+                    )
                   }
                   className="rounded-md border border-rose-400/40 bg-rose-500/15 px-2.5 py-1 font-mono text-[11px] text-rose-200 transition hover:bg-rose-500/30"
                 >
-                  Inspect Naive SHA-256(K ‖ m) →
+                  Inspect Single-Pass SHA-256(K ‖ m) →
                 </button>
               </div>
               <p className="leading-relaxed text-slate-300">
-                If you skipped the outer pass and published{' '}
-                <code className="font-mono text-rose-200">SHA-256(K ‖ m)</code> directly:
-                <code className="ml-1.5 font-mono text-rose-300 break-all">
-                  {traceA.naive_prefix_mac_hex}
-                </code>
-                , that 256-bit output IS SHA-256’s raw final{' '}
-                <Term id="merkle-damgard">Merkle–Damgård</Term> chaining state{' '}
-                <code className="font-mono">H<sup>N</sup></code>. Any attacker who knows{' '}
-                <code className="font-mono">|K|</code> can load that digest as the starting IV and
-                compute a valid forged tag for{' '}
-                <code className="font-mono">K ‖ m ‖ pad ‖ &quot;&amp;admin=true&quot;</code> without
-                ever learning <code className="font-mono">K</code>!
+                Neither SHA-256 pass is secure on its own: publishing a single-pass prefix MAC —
+                whether Stage 3’s raw <code className="font-mono text-rose-200">H<sub>in</sub></code>{' '}
+                alone or naive <code className="font-mono text-rose-200">SHA-256(K ‖ m)</code> (
+                <code className="font-mono text-rose-300">{traceA.naive_prefix_mac_hex.slice(0, 16)}…</code>
+                ) — exposes SHA-256’s raw final{' '}
+                <Term id="merkle-damgard">Merkle–Damgård</Term> state{' '}
+                <code className="font-mono">H<sup>N</sup></code> immediately after absorbing{' '}
+                <code className="font-mono">m</code>. An attacker who knows{' '}
+                <code className="font-mono">|K|</code> can load that digest as a starting IV and
+                forge a valid tag for{' '}
+                <code className="font-mono">m ‖ pad ‖ &quot;&amp;admin=true&quot;</code> without
+                knowing <code className="font-mono">K</code>. Nesting two independent keyed passes
+                seals variable-length <code className="font-mono">m</code> inside an unpublished{' '}
+                <code className="font-mono">H<sub>in</sub></code> and feeds only a fixed 96-byte
+                payload into the second call.
               </p>
             </div>
 
             <ExplainPanel
-              title="Why the outer pass defeats Length Extension (and why verification must be constant-time)"
+              title="Why nesting two keyed passes defeats Length Extension (and why verification must be constant-time)"
               specRef="RFC 2104 §5–6"
               specUrl={RFC_2104_URL}
               rustCode={HMAC_OUTER_RUST_SNIPPET}
               rustSourcePath="crates/crypto-core/src/hmac.rs"
             >
               <p>
-                <strong>Defeating Length Extension:</strong> In Stage 4, the inner digest{' '}
-                <code className="font-mono">H<sub>in</sub></code> is never exposed to the attacker —
-                it is hashed again under the independent outer key{' '}
-                <code className="font-mono">K′ ⊕ opad</code>. Even though the final MAC is still a
-                SHA-256 output, extending the <em>outer</em> hash only lets an attacker append bytes
-                after <code className="font-mono">H<sub>in</sub></code>, which is not a valid HMAC
-                of any extended message <code className="font-mono">m ‖ extra</code> (since the outer
-                input is always fixed at 96 bytes).
+                <strong>Defeating Length Extension:</strong> Both Stage 3 and Stage 4 call the exact
+                same SHA-256 compression function, just with independent keys (
+                <code className="font-mono">K′ ⊕ ipad</code> vs{' '}
+                <code className="font-mono">K′ ⊕ opad</code>). What breaks length extension is{' '}
+                <strong>composition</strong>: Stage 3 absorbs the variable-length message{' '}
+                <code className="font-mono">m</code> into an intermediate digest{' '}
+                <code className="font-mono">H<sub>in</sub></code> that is never published, and Stage
+                4 always hashes a fixed 96-byte input. Extending the outer digest only appends bytes
+                after <code className="font-mono">H<sub>in</sub></code>, which can never correspond
+                to a valid HMAC of any extended message <code className="font-mono">m ‖ extra</code>.
               </p>
               <p>
                 <strong>Constant-Time Verification:</strong> When checking a received tag, never use
-                plain <code className="font-mono">==</code> or <code className="font-mono">memcmp</code>{' '}
-                that exits on the first differing byte. Use{' '}
-                <Term id="constant-time">constant-time comparison</Term> (XOR-accumulating all 32
-                bytes) so response latency never leaks how many leading bytes matched.
+                plain <code className="font-mono">==</code> or{' '}
+                <code className="font-mono">memcmp</code> that exits on the first differing byte.
+                Use <Term id="constant-time">constant-time comparison</Term> (XOR-accumulating all
+                32 bytes) so response latency never leaks how many leading bytes matched.
               </p>
             </ExplainPanel>
           </section>

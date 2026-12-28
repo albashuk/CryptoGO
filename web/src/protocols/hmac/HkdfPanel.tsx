@@ -1,14 +1,24 @@
 import { useEffect, useMemo, useState } from 'react';
+import { AvalancheFlowBar, type AvalancheStageStat } from '../../components/ui/AvalancheFlowBar';
 import { BitFlipGrid } from '../../components/ui/BitFlipGrid';
+import { ByteDiffGrid, type ByteCellRole } from '../../components/ui/ByteDiffGrid';
 import { ExplainPanel } from '../../components/ui/ExplainPanel';
 import { ProtocolBlueprint, type BlueprintStep } from '../../components/ui/ProtocolBlueprint';
 import { SubBlockCard } from '../../components/ui/SubBlockCard';
 import { Term } from '../../components/ui/Term';
-import { bytesToHex, countDiffBitsBytes, formatByteHex } from '../../lib/bits';
+import {
+  applyBitFlips,
+  bytesToHex,
+  clampFlipsToLength,
+  computeDiffBitSet,
+  countDiffBitsBytes,
+  formatByteHex,
+  parseFlipsParams,
+  serializeFlipsParams,
+} from '../../lib/bits';
 import {
   computeHkdfSha256Trace,
   decodeHexBytes,
-  flipBitInBytes,
   type HkdfSha256Trace,
 } from '../../lib/wasm';
 import type { DrillDownTarget } from '../../navigation/contextStack';
@@ -35,7 +45,8 @@ const HKDF_BLUEPRINT_STEPS: BlueprintStep[] = [
     badge: 'Stage 1',
     title: 'Input Roles & Salt Prep',
     io: 'IKM, salt, info, L → normalized inputs',
-    summary: 'Separates raw secret IKM, optional salt (defaults to 32×0x00), context info, and length L.',
+    summary:
+      'Separates raw secret IKM, optional salt (defaults to 32×0x00), context info, and length L.',
     accent: 'sky',
   },
   {
@@ -51,7 +62,8 @@ const HKDF_BLUEPRINT_STEPS: BlueprintStep[] = [
     badge: 'Stage 3',
     title: 'HKDF-Expand (T(1)..T(N))',
     io: 'HMAC-SHA256(PRK, T(i−1) ‖ info ‖ i) → OKM',
-    summary: 'Stretches PRK into L bytes of context-bound output keying material using chained HMAC blocks.',
+    summary:
+      'Stretches PRK into L bytes of context-bound output keying material using chained HMAC blocks.',
     accent: 'emerald',
   },
 ];
@@ -81,11 +93,6 @@ function initialBytes(mode: InputMode, utf8: string, hex: string): Uint8Array {
     out[i] = Number.parseInt(cleaned.slice(i * 2, i * 2 + 2), 16);
   }
   return out;
-}
-
-function diffPercent(changedBits: number, totalBits: number): string {
-  if (totalBits === 0) return '0.0%';
-  return `${((changedBits / totalBits) * 100).toFixed(1)}%`;
 }
 
 function clampLength(raw: string | undefined, fallback: number): number {
@@ -128,14 +135,10 @@ export function HkdfPanel({ params, onUpdateParams, onDrillDown }: HkdfPanelProp
   });
 
   const [flipTarget, setFlipTarget] = useState<HkdfFlipTarget>(() => {
-    if (params.flipTarget === 'salt' || params.flipTarget === 'info') return params.flipTarget;
+    if (params.flipTarget === 'salt' || params.flipTarget === 'ikm') return params.flipTarget;
     return 'info';
   });
-  const [flipBit, setFlipBit] = useState<number | null>(() => {
-    if (params.flip === undefined) return null;
-    const parsed = Number.parseInt(params.flip, 10);
-    return Number.isNaN(parsed) || parsed < 0 ? null : parsed;
-  });
+  const [flippedBits, setFlippedBits] = useState<Set<number>>(() => parseFlipsParams(params));
 
   const [copiedKey, setCopiedKey] = useState<'prk' | 'okm' | null>(null);
 
@@ -224,11 +227,12 @@ export function HkdfPanel({ params, onUpdateParams, onDrillDown }: HkdfPanelProp
     flipTarget === 'ikm' ? ikmBytes : flipTarget === 'salt' ? saltBytes : infoBytes;
 
   useEffect(() => {
-    const maxBits = flipBuffer.length * 8;
-    if (flipBit !== null && (maxBits === 0 || flipBit >= maxBits)) {
-      setFlipBit(null);
-    }
-  }, [flipBuffer.length, flipBit]);
+    setFlippedBits((prev) => {
+      if (prev.size === 0) return prev;
+      const clamped = clampFlipsToLength(prev, flipBuffer.length);
+      return clamped.size === prev.size ? prev : clamped;
+    });
+  }, [flipBuffer.length]);
 
   // Run HKDF Trace A & optional differential Trace B
   useEffect(() => {
@@ -240,8 +244,9 @@ export function HkdfPanel({ params, onUpdateParams, onDrillDown }: HkdfPanelProp
 
       const targetBytes =
         flipTarget === 'ikm' ? ikmBytes : flipTarget === 'salt' ? saltBytes : infoBytes;
-      if (flipBit !== null && flipBit < targetBytes.length * 8) {
-        const mutated = await flipBitInBytes(targetBytes, flipBit);
+      const validFlips = clampFlipsToLength(flippedBits, targetBytes.length);
+      if (validFlips.size > 0) {
+        const mutated = applyBitFlips(targetBytes, validFlips);
         const secondary =
           flipTarget === 'ikm'
             ? await computeHkdfSha256Trace(saltBytes, mutated, infoBytes, okmLen)
@@ -260,7 +265,7 @@ export function HkdfPanel({ params, onUpdateParams, onDrillDown }: HkdfPanelProp
     return () => {
       active = false;
     };
-  }, [saltBytes, ikmBytes, infoBytes, okmLen, flipTarget, flipBit]);
+  }, [saltBytes, ikmBytes, infoBytes, okmLen, flipTarget, flippedBits]);
 
   // Clamp selected expand block
   useEffect(() => {
@@ -271,6 +276,7 @@ export function HkdfPanel({ params, onUpdateParams, onDrillDown }: HkdfPanelProp
 
   // Sync URL params
   useEffect(() => {
+    const serialized = serializeFlipsParams(flippedBits, flipBuffer.length);
     onUpdateParams({
       tab: 'hkdf',
       ikmMode,
@@ -284,8 +290,10 @@ export function HkdfPanel({ params, onUpdateParams, onDrillDown }: HkdfPanelProp
       infoHex: infoMode === 'hex' ? infoHex : null,
       len: String(okmLen),
       tblock: String(selectedBlockIdx),
-      flipTarget: flipBit !== null ? flipTarget : null,
-      flip: flipBit !== null ? String(flipBit) : null,
+      flipTarget: flippedBits.size > 0 ? flipTarget : null,
+      flips: serialized.flips,
+      diffHex: serialized.diffHex,
+      flip: null,
     });
   }, [
     ikmMode,
@@ -300,9 +308,29 @@ export function HkdfPanel({ params, onUpdateParams, onDrillDown }: HkdfPanelProp
     okmLen,
     selectedBlockIdx,
     flipTarget,
-    flipBit,
+    flippedBits,
+    flipBuffer.length,
     onUpdateParams,
   ]);
+
+  const toggleBit = (bitIdx: number) => {
+    setFlippedBits((prev) => {
+      const next = new Set(prev);
+      if (next.has(bitIdx)) next.delete(bitIdx);
+      else next.add(bitIdx);
+      return next;
+    });
+  };
+
+  const stepSingleBit = (delta: number) => {
+    const totalBits = flipBuffer.length * 8;
+    if (totalBits === 0) return;
+    setFlippedBits((prev) => {
+      if (prev.size !== 1) return prev;
+      const [only] = Array.from(prev);
+      return new Set([(only + delta + totalBits) % totalBits]);
+    });
+  };
 
   const applyPreset = (preset: HkdfPreset) => {
     setIkmMode(preset.ikmMode);
@@ -331,13 +359,10 @@ export function HkdfPanel({ params, onUpdateParams, onDrillDown }: HkdfPanelProp
 
     setOkmLen(preset.length);
     setSelectedBlockIdx(0);
-    setFlipBit(null);
+    setFlippedBits(new Set());
   };
 
-  const switchFieldMode = (
-    field: 'ikm' | 'salt' | 'info',
-    next: InputMode,
-  ) => {
+  const switchFieldMode = (field: 'ikm' | 'salt' | 'info', next: InputMode) => {
     if (field === 'ikm' && next !== ikmMode) {
       if (next === 'hex') setIkmHex(bytesToHex(ikmBytes));
       else setIkmUtf8(new TextDecoder().decode(ikmBytes));
@@ -359,31 +384,103 @@ export function HkdfPanel({ params, onUpdateParams, onDrillDown }: HkdfPanelProp
     setTimeout(() => setCopiedKey(null), 1500);
   };
 
-  const drillIntoHmac = (contextLabel: string, keyHex: string, msgHex: string) => {
+  const drillIntoHmac = (
+    contextLabel: string,
+    keyA: readonly number[],
+    msgA: readonly number[],
+    keyB?: readonly number[] | null,
+    msgB?: readonly number[] | null,
+  ) => {
+    const drillParams: Record<string, string> = {
+      tab: 'hmac',
+      keyMode: 'hex',
+      keyHex: bytesToHex(keyA),
+      msgMode: 'hex',
+      msgHex: bytesToHex(msgA),
+    };
+
+    const keyDiff = keyB && keyB.length === keyA.length ? computeDiffBitSet(keyA, keyB) : new Set<number>();
+    const msgDiff = msgB && msgB.length === msgA.length ? computeDiffBitSet(msgA, msgB) : new Set<number>();
+
+    if (msgDiff.size > 0 && keyDiff.size === 0) {
+      const serialized = serializeFlipsParams(msgDiff, msgA.length);
+      drillParams.flipTarget = 'msg';
+      if (serialized.flips) drillParams.flips = serialized.flips;
+      if (serialized.diffHex) drillParams.diffHex = serialized.diffHex;
+    } else if (keyDiff.size > 0) {
+      const serialized = serializeFlipsParams(keyDiff, keyA.length);
+      drillParams.flipTarget = 'key';
+      if (serialized.flips) drillParams.flips = serialized.flips;
+      if (serialized.diffHex) drillParams.diffHex = serialized.diffHex;
+    }
+
     onDrillDown({
       protocolId: 'hmac',
       contextLabel,
-      params: {
-        tab: 'hmac',
-        keyMode: 'hex',
-        keyHex,
-        msgMode: 'hex',
-        msgHex,
-      },
+      params: drillParams,
     });
   };
 
-  const diffStats = useMemo(() => {
+  const propagationStages = useMemo<AvalancheStageStat[] | null>(() => {
     if (!traceA || !traceB) return null;
-    return {
-      prkBits: countDiffBitsBytes(traceA.prk_bytes, traceB.prk_bytes),
-      okmBits: countDiffBitsBytes(traceA.okm_bytes, traceB.okm_bytes),
-      okmTotalBits: traceA.okm_bytes.length * 8,
-    };
-  }, [traceA, traceB]);
+    const prkDiff = countDiffBitsBytes(traceA.prk_bytes, traceB.prk_bytes);
+    const okmDiff = countDiffBitsBytes(traceA.okm_bytes, traceB.okm_bytes);
+    const stages: AvalancheStageStat[] = [
+      {
+        id: 'input',
+        label: `Input (${flipTarget.toUpperCase()})`,
+        sublabel: `${flippedBits.size} bit${flippedBits.size === 1 ? '' : 's'} inverted`,
+        changedBits: flippedBits.size,
+        totalBits: Math.max(1, flipBuffer.length * 8),
+        stageAnchor: 'hkdf-stage-1',
+      },
+      {
+        id: 'prk',
+        label: 'Stage 2: PRK',
+        sublabel: prkDiff === 0 ? 'Unchanged (info unused!)' : 'Extract HMAC output',
+        changedBits: prkDiff,
+        totalBits: 256,
+        stageAnchor: 'hkdf-stage-2',
+      },
+    ];
+
+    traceA.blocks.slice(0, 2).forEach((blk, idx) => {
+      const blkB = traceB.blocks[idx];
+      if (!blkB) return;
+      stages.push({
+        id: `t-${blk.counter}`,
+        label: `Expand T(${blk.counter})`,
+        sublabel: `Counter 0x${formatByteHex(blk.counter)}`,
+        changedBits: countDiffBitsBytes(blk.output_block_bytes, blkB.output_block_bytes),
+        totalBits: 256,
+        stageAnchor: 'hkdf-stage-3',
+      });
+    });
+
+    stages.push({
+      id: 'okm',
+      label: `Final OKM (${traceA.requested_len} B)`,
+      sublabel: `${traceA.block_count} expand block${traceA.block_count === 1 ? '' : 's'}`,
+      changedBits: okmDiff,
+      totalBits: Math.max(1, traceA.okm_bytes.length * 8),
+    });
+
+    return stages;
+  }, [traceA, traceB, flipTarget, flippedBits.size, flipBuffer.length]);
 
   const activeBlock = traceA?.blocks[selectedBlockIdx] ?? null;
   const activeBlockB = traceB?.blocks[selectedBlockIdx] ?? null;
+
+  const extractDiffBits =
+    traceA && traceB
+      ? countDiffBitsBytes(traceA.effective_salt_bytes, traceB.effective_salt_bytes) +
+        countDiffBitsBytes(traceA.ikm_bytes, traceB.ikm_bytes)
+      : 0;
+  const expandDiffBits =
+    activeBlock && activeBlockB && traceA && traceB
+      ? countDiffBitsBytes(traceA.prk_bytes, traceB.prk_bytes) ||
+        countDiffBitsBytes(activeBlock.hmac_input_bytes, activeBlockB.hmac_input_bytes)
+      : 0;
 
   return (
     <div className="space-y-6">
@@ -402,9 +499,9 @@ export function HkdfPanel({ params, onUpdateParams, onDrillDown }: HkdfPanelProp
             <code className="font-mono text-sky-300">IKM</code>,{' '}
             <code className="font-mono text-indigo-300">salt</code>,{' '}
             <code className="font-mono text-amber-300">info</code>, and desired length{' '}
-            <code className="font-mono text-emerald-300">L</code>. Click any embedded{' '}
-            <code className="font-mono">HMAC-SHA256</code> block below to drill down (and from there
-            into <code className="font-mono">SHA-256</code>!).
+            <code className="font-mono text-emerald-300">L</code>. Any flipped bits propagate
+            straight down through <code className="font-mono">HMAC-SHA256</code> into{' '}
+            <code className="font-mono">SHA-256</code>.
           </p>
         </div>
 
@@ -598,73 +695,62 @@ export function HkdfPanel({ params, onUpdateParams, onDrillDown }: HkdfPanelProp
           />
         </div>
 
-        {/* Live Outputs: PRK + OKM */}
+        {/* Live Outputs: PRK + OKM with ByteDiffGrid */}
         {traceA && (
-          <div className="grid gap-3 lg:grid-cols-2">
-            <div className="rounded-xl border border-indigo-500/35 bg-indigo-950/20 p-3.5 space-y-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs font-semibold text-indigo-200">
+          <div className="space-y-3">
+            <div className="rounded-xl border border-indigo-500/35 bg-indigo-950/15 p-3.5">
+              <ByteDiffGrid
+                bytesA={traceA.prk_bytes}
+                bytesB={traceB?.prk_bytes ?? null}
+                defaultDisplay="b"
+                getCellRole={() => 'indigo'}
+                label={
+                  <span className="text-indigo-200">
                     Extract Output: <Term id="prk">PRK</Term> (32 B)
                   </span>
-                  {diffStats && (
-                    <span
-                      className={`rounded-full border px-2 py-0.5 font-mono text-[10px] ${
-                        diffStats.prkBits === 0
-                          ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200'
-                          : 'border-amber-400/50 bg-amber-500/15 text-amber-200'
-                      }`}
-                    >
-                      Δ {diffStats.prkBits} / 256 bits ({diffPercent(diffStats.prkBits, 256)})
-                    </span>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => copyHex('prk', traceA.prk_hex)}
-                  className="rounded border border-indigo-500/40 bg-indigo-500/15 px-2 py-0.5 font-mono text-[10.5px] text-indigo-100 hover:bg-indigo-500/30"
-                >
-                  {copiedKey === 'prk' ? 'Copied!' : 'Copy'}
-                </button>
-              </div>
-              <div className="font-mono text-xs break-all text-indigo-200">
-                {formatHexGrouped(traceA.prk_hex)}
-              </div>
+                }
+                headerRight={
+                  <button
+                    type="button"
+                    onClick={() => copyHex('prk', traceA.prk_hex)}
+                    className="rounded border border-indigo-500/40 bg-indigo-500/15 px-2 py-0.5 font-mono text-[10.5px] text-indigo-100 hover:bg-indigo-500/30"
+                  >
+                    {copiedKey === 'prk' ? 'Copied!' : 'Copy PRK'}
+                  </button>
+                }
+              />
             </div>
 
-            <div className="rounded-xl border border-emerald-500/35 bg-emerald-950/20 p-3.5 space-y-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs font-semibold text-emerald-200">
+            <div className="rounded-xl border border-emerald-500/35 bg-emerald-950/15 p-3.5">
+              <ByteDiffGrid
+                bytesA={traceA.okm_bytes}
+                bytesB={traceB?.okm_bytes ?? null}
+                defaultDisplay="b"
+                getCellRole={() => 'emerald'}
+                label={
+                  <span className="text-emerald-200">
                     Expand Output: <Term id="okm">OKM</Term> ({traceA.requested_len} B)
                   </span>
-                  {diffStats && (
-                    <span className="rounded-full border border-amber-400/50 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] text-amber-200">
-                      Δ {diffStats.okmBits} / {diffStats.okmTotalBits} bits (
-                      {diffPercent(diffStats.okmBits, diffStats.okmTotalBits)})
-                    </span>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => copyHex('okm', traceA.okm_hex)}
-                  className="rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10.5px] text-emerald-100 hover:bg-emerald-500/30"
-                >
-                  {copiedKey === 'okm' ? 'Copied!' : 'Copy'}
-                </button>
-              </div>
-              <div className="font-mono text-xs break-all text-emerald-300">
-                {formatHexGrouped(traceA.okm_hex)}
-              </div>
+                }
+                headerRight={
+                  <button
+                    type="button"
+                    onClick={() => copyHex('okm', traceA.okm_hex)}
+                    className="rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10.5px] text-emerald-100 hover:bg-emerald-500/30"
+                  >
+                    {copiedKey === 'okm' ? 'Copied!' : 'Copy OKM'}
+                  </button>
+                }
+              />
             </div>
           </div>
         )}
 
-        {/* Differential 1-Bit Flip Mode */}
+        {/* Differential Multi-Bit Flip Mode */}
         <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-slate-300">
-              <strong>Differential Mode:</strong> Flip 1 bit in{' '}
+              <strong>Differential Mode:</strong> Flip bit(s) in{' '}
               <code className="font-mono text-amber-300">info</code> to prove{' '}
               <code className="font-mono">PRK</code> stays 0% changed while{' '}
               <code className="font-mono">OKM</code> completely avalanches!
@@ -676,7 +762,7 @@ export function HkdfPanel({ params, onUpdateParams, onDrillDown }: HkdfPanelProp
                   type="button"
                   onClick={() => {
                     setFlipTarget(target);
-                    setFlipBit(null);
+                    setFlippedBits(new Set());
                   }}
                   className={`rounded-md px-2.5 py-1 font-mono uppercase transition ${
                     flipTarget === target
@@ -692,12 +778,17 @@ export function HkdfPanel({ params, onUpdateParams, onDrillDown }: HkdfPanelProp
 
           <BitFlipGrid
             bytes={flipBuffer}
-            flipBit={flipBit}
-            onFlipBit={setFlipBit}
+            flippedBits={flippedBits}
+            onToggleBit={toggleBit}
+            onClearFlips={() => setFlippedBits(new Set())}
+            onStepSingleBit={stepSingleBit}
             label={`Target Buffer: ${flipTarget.toUpperCase()} Bits`}
           />
         </div>
       </section>
+
+      {/* Differential Propagation Tracker */}
+      {propagationStages && <AvalancheFlowBar stages={propagationStages} />}
 
       {traceA && (
         <>
@@ -786,9 +877,9 @@ export function HkdfPanel({ params, onUpdateParams, onDrillDown }: HkdfPanelProp
               specUrl={RFC_5869_URL}
             >
               <p>
-                At first glance, <code className="font-mono">HMAC(key = salt, msg = IKM)</code> looks
-                backwards — isn’t <code className="font-mono">IKM</code> the secret? RFC 5869 does
-                this deliberately: in cryptographic randomness extraction,{' '}
+                At first glance, <code className="font-mono">HMAC(key = salt, msg = IKM)</code>{' '}
+                looks backwards — isn’t <code className="font-mono">IKM</code> the secret? RFC 5869
+                does this deliberately: in cryptographic randomness extraction,{' '}
                 <code className="font-mono">salt</code> indexes a family of hash functions, and
                 evaluating that keyed extractor on a high-entropy (even non-uniform) input{' '}
                 <code className="font-mono">IKM</code> outputs a nearly uniform pseudorandom key{' '}
@@ -798,7 +889,8 @@ export function HkdfPanel({ params, onUpdateParams, onDrillDown }: HkdfPanelProp
                 Using <code className="font-mono">salt</code> as the HMAC key also avoids hashing
                 down arbitrarily long <code className="font-mono">IKM</code> via HMAC’s key-length
                 branch when <code className="font-mono">|IKM| &gt; 64</code> B; instead,{' '}
-                <code className="font-mono">IKM</code> streams directly through SHA-256’s inner pass.
+                <code className="font-mono">IKM</code> streams directly through SHA-256’s inner
+                pass.
               </p>
             </ExplainPanel>
           </section>
@@ -818,17 +910,6 @@ export function HkdfPanel({ params, onUpdateParams, onDrillDown }: HkdfPanelProp
                   <code className="font-mono text-indigo-300">PRK = HMAC-SHA256(salt, IKM)</code>
                 </h3>
               </div>
-              {diffStats && (
-                <span
-                  className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] ${
-                    diffStats.prkBits === 0
-                      ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200'
-                      : 'border-amber-400/50 bg-amber-500/15 text-amber-200'
-                  }`}
-                >
-                  PRK diff: {diffStats.prkBits} / 256 bits ({diffPercent(diffStats.prkBits, 256)})
-                </span>
-              )}
             </div>
 
             <SubBlockCard
@@ -842,31 +923,32 @@ export function HkdfPanel({ params, onUpdateParams, onDrillDown }: HkdfPanelProp
                   {traceA.ikm_bytes.length} B) → 32-byte PRK
                 </>
               }
-              actionLabel="Inspect Extract in HMAC-SHA256"
+              actionLabel={
+                extractDiffBits > 0
+                  ? `Inspect Extract in HMAC (with Δ ${extractDiffBits} b)`
+                  : 'Inspect Extract in HMAC-SHA256'
+              }
               onInspect={() =>
                 drillIntoHmac(
                   'HKDF-Extract: HMAC-SHA256(salt, IKM)',
-                  traceA.effective_salt_hex,
-                  traceA.ikm_hex,
+                  traceA.effective_salt_bytes,
+                  traceA.ikm_bytes,
+                  traceB?.effective_salt_bytes ?? null,
+                  traceB?.ikm_bytes ?? null,
                 )
               }
             >
-              <div className="space-y-1.5">
-                <div className="font-mono text-[11px] text-indigo-200">
-                  Pseudorandom Key <code className="font-mono">PRK</code> (32 bytes):
-                </div>
-                <div className="rounded-lg border border-indigo-500/30 bg-slate-950/75 px-3 py-2 font-mono text-xs break-all text-indigo-200">
-                  {formatHexGrouped(traceA.prk_hex)}
-                </div>
-                {traceB && (
-                  <div className="rounded-lg border border-amber-400/30 bg-amber-950/20 px-3 py-1.5 font-mono text-[11px] break-all text-amber-200">
-                    Trace B PRK: {formatHexGrouped(traceB.prk_hex)}
-                    {diffStats?.prkBits === 0 && (
-                      <span className="ml-2 text-emerald-300">(identical — info is unused in Extract!)</span>
-                    )}
-                  </div>
-                )}
-              </div>
+              <ByteDiffGrid
+                bytesA={traceA.prk_bytes}
+                bytesB={traceB?.prk_bytes ?? null}
+                defaultDisplay="b"
+                getCellRole={() => 'indigo'}
+                label={
+                  <span className="text-indigo-200">
+                    Pseudorandom Key <code className="font-mono">PRK</code> (32 bytes)
+                  </span>
+                }
+              />
             </SubBlockCard>
 
             <ExplainPanel
@@ -877,7 +959,10 @@ export function HkdfPanel({ params, onUpdateParams, onDrillDown }: HkdfPanelProp
               rustSourcePath="crates/crypto-core/src/hkdf.rs"
             >
               <p>
-                A raw Diffie–Hellman shared secret <code className="font-mono">g<sup>ab</sup> mod p</code>{' '}
+                A raw Diffie–Hellman shared secret{' '}
+                <code className="font-mono">
+                  g<sup>ab</sup> mod p
+                </code>{' '}
                 or elliptic-curve x-coordinate has high entropy overall, yet its bit distribution is
                 not uniformly random (for example, certain bits are biased or algebraically
                 structured). Symmetric ciphers like AES-GCM require uniformly random bits.
@@ -965,16 +1050,6 @@ export function HkdfPanel({ params, onUpdateParams, onDrillDown }: HkdfPanelProp
                     {traceA.block_count}
                   </h3>
                 </div>
-                {activeBlockB && (
-                  <span className="rounded-full border border-amber-400/40 bg-amber-500/15 px-2.5 py-0.5 font-mono text-[11px] text-amber-200">
-                    T({activeBlock.counter}) diff:{' '}
-                    {countDiffBitsBytes(
-                      activeBlock.output_block_bytes,
-                      activeBlockB.output_block_bytes,
-                    )}{' '}
-                    / 256 bits
-                  </span>
-                )}
               </div>
 
               {/* Segmented HMAC Message Composition */}
@@ -1027,64 +1102,45 @@ export function HkdfPanel({ params, onUpdateParams, onDrillDown }: HkdfPanelProp
                 protocolCode="1.2"
                 protocolName="HMAC-SHA256"
                 accent="emerald"
-                title={
-                  <>
-                    Expand Iteration T({activeBlock.counter})
-                  </>
-                }
+                title={<>Expand Iteration T({activeBlock.counter})</>}
                 formula={
                   <>
                     HMAC-SHA256(key = PRK [32 B], msg = T({activeBlock.counter - 1}) ‖ info ‖ 0x
                     {formatByteHex(activeBlock.counter)} [{activeBlock.hmac_input_bytes.length} B])
                   </>
                 }
-                actionLabel={`Inspect T(${activeBlock.counter}) in HMAC-SHA256`}
+                actionLabel={
+                  expandDiffBits > 0
+                    ? `Inspect T(${activeBlock.counter}) in HMAC (with Δ ${expandDiffBits} b)`
+                    : `Inspect T(${activeBlock.counter}) in HMAC-SHA256`
+                }
                 onInspect={() =>
                   drillIntoHmac(
                     `HKDF-Expand T(${activeBlock.counter}): HMAC-SHA256(PRK, T(${activeBlock.counter - 1}) ‖ info ‖ 0x${formatByteHex(activeBlock.counter)})`,
-                    traceA.prk_hex,
-                    activeBlock.hmac_input_hex,
+                    traceA.prk_bytes,
+                    activeBlock.hmac_input_bytes,
+                    traceB?.prk_bytes ?? null,
+                    activeBlockB?.hmac_input_bytes ?? null,
                   )
                 }
               >
-                <div className="space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
+                <ByteDiffGrid
+                  bytesA={activeBlock.output_block_bytes}
+                  bytesB={activeBlockB?.output_block_bytes ?? null}
+                  defaultDisplay="b"
+                  getCellRole={(idx): ByteCellRole =>
+                    idx < activeBlock.used_bytes ? 'emerald' : 'truncated'
+                  }
+                  label={
                     <span className="text-emerald-200">
-                      Output Block T({activeBlock.counter}) (32 bytes):
-                    </span>
-                    <span className="text-slate-400">
+                      Output Block T({activeBlock.counter}) (32 bytes ·{' '}
                       {activeBlock.used_bytes === 32
-                        ? 'All 32 bytes kept in OKM'
-                        : `First ${activeBlock.used_bytes} B kept · Last ${32 - activeBlock.used_bytes} B truncated`}
+                        ? 'all 32 B kept'
+                        : `${activeBlock.used_bytes} B kept, ${32 - activeBlock.used_bytes} B truncated`}
+                      )
                     </span>
-                  </div>
-
-                  {/* 32-byte output grid distinguishing kept vs truncated bytes */}
-                  <div className="grid grid-cols-8 gap-1 sm:grid-cols-16">
-                    {activeBlock.output_block_bytes.map((byte, idx) => {
-                      const kept = idx < activeBlock.used_bytes;
-                      const changed =
-                        activeBlockB !== undefined &&
-                        activeBlockB !== null &&
-                        activeBlockB.output_block_bytes[idx] !== byte;
-                      return (
-                        <div
-                          key={idx}
-                          title={`T(${activeBlock.counter})[${idx}] = 0x${formatByteHex(byte)} (${kept ? 'kept in OKM' : 'truncated'})`}
-                          className={`rounded border px-1 py-1 text-center font-mono text-[11px] ${
-                            !kept
-                              ? 'border-slate-800 bg-slate-950/50 text-slate-600 line-through'
-                              : changed
-                                ? 'border-amber-400 bg-amber-500/25 text-amber-100'
-                                : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
-                          }`}
-                        >
-                          {formatByteHex(byte)}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
+                  }
+                />
               </SubBlockCard>
 
               <ExplainPanel
@@ -1106,10 +1162,11 @@ export function HkdfPanel({ params, onUpdateParams, onDrillDown }: HkdfPanelProp
                 </p>
                 <p>
                   <strong>Security Warning — Not for Human Passwords:</strong> HKDF is intentionally{' '}
-                  <em>fast</em> (microseconds) because it assumes <code className="font-mono">IKM</code>{' '}
-                  already contains high cryptographic entropy (such as a key exchange secret). Never
-                  feed low-entropy user passwords into HKDF — use a memory-hard password KDF like{' '}
-                  <strong>Argon2id</strong> or <strong>scrypt</strong> instead.
+                  <em>fast</em> (microseconds) because it assumes{' '}
+                  <code className="font-mono">IKM</code> already contains high cryptographic entropy
+                  (such as a key exchange secret). Never feed low-entropy user passwords into HKDF —
+                  use a memory-hard password KDF like <strong>Argon2id</strong> or{' '}
+                  <strong>scrypt</strong> instead.
                 </p>
               </ExplainPanel>
             </section>
@@ -1119,9 +1176,8 @@ export function HkdfPanel({ params, onUpdateParams, onDrillDown }: HkdfPanelProp
           <section className="rounded-2xl border border-emerald-500/35 bg-emerald-950/20 px-5 py-4 text-xs space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-semibold text-emerald-200">
-                Final Output: Concatenate &amp; Truncate →{' '}
-                <code className="font-mono">OKM</code> ({traceA.requested_len} bytes /{' '}
-                {traceA.requested_len * 8} bits)
+                Final Output: Concatenate &amp; Truncate → <code className="font-mono">OKM</code> (
+                {traceA.requested_len} bytes / {traceA.requested_len * 8} bits)
               </span>
               <span className="font-mono text-[11px] text-slate-400">
                 ({traceA.blocks.map((b) => `T(${b.counter})`).join(' ‖ ')})[0..

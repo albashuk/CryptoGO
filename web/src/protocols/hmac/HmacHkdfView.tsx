@@ -42,6 +42,8 @@ export function HmacHkdfView({
         len: null,
         tblock: null,
         flipTarget: null,
+        flips: null,
+        diffHex: null,
         flip: null,
       });
     } else {
@@ -54,6 +56,8 @@ export function HmacHkdfView({
         msg: null,
         msgHex: null,
         flipTarget: null,
+        flips: null,
+        diffHex: null,
         flip: null,
       });
     }

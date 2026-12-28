@@ -8,7 +8,7 @@ interface MerkleDamgardChainProps {
   blocksB: Sha256BlockTrace[] | null;
   selectedBlock: number;
   onSelectBlock: (index: number) => void;
-  flippedByteIndex: number | null;
+  flippedBlockIndices: ReadonlySet<number>;
   pulseHandoff: boolean;
 }
 
@@ -30,10 +30,9 @@ export function MerkleDamgardChain({
   blocksB,
   selectedBlock,
   onSelectBlock,
-  flippedByteIndex,
+  flippedBlockIndices,
   pulseHandoff,
 }: MerkleDamgardChainProps) {
-  const flippedBlockIdx = flippedByteIndex !== null ? Math.floor(flippedByteIndex / 64) : null;
 
   return (
     <section
@@ -77,7 +76,7 @@ export function MerkleDamgardChain({
         {blocksA.map((blk, idx) => {
           const isSelected = idx === selectedBlock;
           const isLast = idx === blocksA.length - 1;
-          const hasInputFlip = flippedBlockIdx === idx;
+          const hasInputFlip = flippedBlockIndices.has(idx);
           const outDiffBits = blocksB
             ? countStateDiffBits(blk.output_state, blocksB[idx]?.output_state)
             : 0;
@@ -106,8 +105,8 @@ export function MerkleDamgardChain({
                 <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
                   <span className="font-semibold">Block {idx + 1}</span>
                   {hasInputFlip && (
-                    <span className="rounded bg-rose-500/30 px-1.5 py-0.5 text-[9.5px] font-bold text-rose-200">
-                      bit flip
+                    <span className="rounded bg-amber-500/25 px-1.5 py-0.5 text-[9.5px] font-bold text-amber-200 ring-1 ring-amber-400/40">
+                      Δ input
                     </span>
                   )}
                 </div>
@@ -131,7 +130,7 @@ export function MerkleDamgardChain({
                     : pulseHandoff && idx + 1 === selectedBlock
                       ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100 ring-2 ring-emerald-400/60'
                       : outDiffBits > 0
-                        ? 'border-rose-500/50 bg-rose-950/30 text-rose-100'
+                        ? 'border-amber-500/50 bg-amber-950/25 text-amber-100'
                         : 'border-slate-800 bg-slate-950/85 text-slate-300'
                 }`}
               >
@@ -141,7 +140,7 @@ export function MerkleDamgardChain({
                     {isLast && ' Digest'}
                   </span>
                   {outDiffBits > 0 && (
-                    <span className="rounded bg-rose-500/30 px-1 text-[9.5px] font-bold text-rose-200">
+                    <span className="rounded bg-amber-500/25 px-1 text-[9.5px] font-bold text-amber-200">
                       Δ{outDiffBits}
                     </span>
                   )}
