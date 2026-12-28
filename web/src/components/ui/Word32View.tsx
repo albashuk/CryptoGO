@@ -74,7 +74,7 @@ export function Word32View({
 
   const style = ACCENT_STYLES[accent];
   const cardBorder =
-    diffBitsCount > 0 ? 'border-rose-500/60 bg-rose-950/25 shadow-[0_0_14px_rgba(244,63,94,0.12)]' : style.border;
+    diffBitsCount > 0 ? 'border-amber-500/45 bg-slate-900/90' : style.border;
 
   return (
     <div
@@ -100,13 +100,7 @@ export function Word32View({
               return (
                 <span key={idx}>
                   {idx === 4 && <span className="text-slate-600">_</span>}
-                  <span
-                    className={
-                      changed
-                        ? 'rounded bg-rose-500/30 px-0.5 font-bold text-rose-200'
-                        : 'text-slate-100'
-                    }
-                  >
+                  <span className={changed ? 'font-semibold text-amber-200' : 'text-slate-200'}>
                     {ch}
                   </span>
                 </span>
@@ -118,7 +112,7 @@ export function Word32View({
             <span
               className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
                 diffBitsCount > 0
-                  ? 'bg-rose-500/25 text-rose-200 ring-1 ring-rose-400/40'
+                  ? 'bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/40'
                   : 'bg-slate-800 text-slate-500'
               }`}
             >
@@ -140,9 +134,9 @@ export function Word32View({
                 let cellClass = bit === 1 ? style.bitOn : 'bg-slate-800';
                 if (hasDiffMode) {
                   if (changed) {
-                    cellClass = 'bg-rose-500 shadow-[0_0_5px_rgba(244,63,94,0.85)]';
+                    cellClass = 'bg-amber-400 shadow-[0_0_4px_rgba(251,191,36,0.7)]';
                   } else {
-                    cellClass = bit === 1 ? 'bg-slate-500/70' : 'bg-slate-800/70';
+                    cellClass = bit === 1 ? 'bg-slate-600/70' : 'bg-slate-800/70';
                   }
                 }
 
@@ -164,7 +158,7 @@ export function Word32View({
                   return (
                     <span
                       key={idx}
-                      className={changed ? 'font-bold text-rose-300 underline' : undefined}
+                      className={changed ? 'font-bold text-amber-300 underline' : undefined}
                     >
                       {bitsA[idx]}
                     </span>
@@ -174,7 +168,7 @@ export function Word32View({
             ))}
           </div>
           {hexB && diffBitsCount > 0 && (
-            <div className="mt-1 text-[10px] text-rose-300/90">
+            <div className="mt-1 text-[10px] text-amber-300/90">
               Modified: 0x{hexB.slice(0, 4)}_{hexB.slice(4)} ({diffBitsCount}/32 bits flipped)
             </div>
           )}
